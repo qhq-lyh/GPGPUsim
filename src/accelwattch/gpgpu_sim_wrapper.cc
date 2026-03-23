@@ -383,16 +383,40 @@ void gpgpu_sim_wrapper::set_icache_power(double hits, double misses) {
   sample_perf_counters[IC_H] = hits;
   sample_perf_counters[IC_M] = misses;
 }
-void gpgpu_sim_wrapper::set_Per_icache_power(double Per_hits,
-                                            double Per_misses) {
+void gpgpu_sim_wrapper::set_Per_icache_power(const std::vector<float> &active_sm,
+                                            double hits,
+                                            double misses) {
+  unsigned active_cnt = 0;
   for (unsigned i = 0; i < num_cores; i++) {
-    p->sys.core[i].icache.read_accesses =
-        Per_hits * p->sys.scaling_coefficients[IC_H] +
-        Per_misses * p->sys.scaling_coefficients[IC_M];
-    p->sys.core[i].icache.read_misses =
-        Per_misses * p->sys.scaling_coefficients[IC_M];
-    sample_Per_perf_counters[i][IC_H] = Per_hits;
-    sample_Per_perf_counters[i][IC_M] = Per_misses;
+    if (active_sm[i])
+      active_cnt++;
+  }
+  if (active_cnt == 0) {
+    for (unsigned i = 0; i < num_cores; i++) {
+      p->sys.core[i].icache.read_accesses = 0;
+      p->sys.core[i].icache.read_misses = 0;
+      sample_Per_perf_counters[i][IC_H] = 0;
+      sample_Per_perf_counters[i][IC_M] = 0;
+    }
+    return;
+  }
+  double Per_hits   = hits   / active_cnt;
+  double Per_misses = misses / active_cnt;
+  for (unsigned i = 0; i < num_cores; i++) {
+    if (active_sm[i]) {
+      p->sys.core[i].icache.read_accesses =
+          Per_hits * p->sys.scaling_coefficients[IC_H] +
+          Per_misses * p->sys.scaling_coefficients[IC_M];
+      p->sys.core[i].icache.read_misses =
+          Per_misses * p->sys.scaling_coefficients[IC_M];
+      sample_Per_perf_counters[i][IC_H] = Per_hits;
+      sample_Per_perf_counters[i][IC_M] = Per_misses;
+    } else {
+      p->sys.core[i].icache.read_accesses = 0;
+      p->sys.core[i].icache.read_misses = 0;
+      sample_Per_perf_counters[i][IC_H] = 0;
+      sample_Per_perf_counters[i][IC_M] = 0;
+    }
   }
 }
 
@@ -431,16 +455,41 @@ void gpgpu_sim_wrapper::set_tcache_power(double hits, double misses) {
   // TODO: coalescing logic is counted as part of the caches power (this is not
   // valid for no-caches architectures)
 }
-void gpgpu_sim_wrapper::set_Per_tcache_power(double Per_hits,
-                                            double Per_misses) {
+void gpgpu_sim_wrapper::set_Per_tcache_power(const std::vector<float> &active_sm,
+                                            double hits,
+                                            double misses) {
+  unsigned active_cnt = 0;
   for (unsigned i = 0; i < num_cores; i++) {
-    p->sys.core[i].tcache.read_accesses =
-        Per_hits * p->sys.scaling_coefficients[TC_H] +
-        Per_misses * p->sys.scaling_coefficients[TC_M];
-    p->sys.core[i].tcache.read_misses =
-        Per_misses * p->sys.scaling_coefficients[TC_M];
-    sample_Per_perf_counters[i][TC_H] = Per_hits;
-    sample_Per_perf_counters[i][TC_M] = Per_misses;
+    if (active_sm[i] > 0)
+      active_cnt++;
+  }
+  if (active_cnt == 0) {
+    for (unsigned i = 0; i < num_cores; i++) {
+      p->sys.core[i].tcache.read_accesses = 0;
+      p->sys.core[i].tcache.read_misses = 0;
+      sample_Per_perf_counters[i][TC_H] = 0;
+      sample_Per_perf_counters[i][TC_M] = 0;
+    }
+    return;
+  }
+  double Per_hits   = hits   / active_cnt;
+  double Per_misses = misses / active_cnt;
+
+  for (unsigned i = 0; i < num_cores; i++) {
+    if(active_sm[i]) {
+      p->sys.core[i].tcache.read_accesses =
+          Per_hits * p->sys.scaling_coefficients[TC_H] +
+          Per_misses * p->sys.scaling_coefficients[TC_M];
+      p->sys.core[i].tcache.read_misses =
+          Per_misses * p->sys.scaling_coefficients[TC_M];
+      sample_Per_perf_counters[i][TC_H] = Per_hits;
+      sample_Per_perf_counters[i][TC_M] = Per_misses;
+    } else {
+      p->sys.core[i].tcache.read_accesses = 0;
+      p->sys.core[i].tcache.read_misses = 0;
+      sample_Per_perf_counters[i][TC_H] = 0;
+      sample_Per_perf_counters[i][TC_M] = 0;
+    }
   }
 }
 
@@ -479,25 +528,60 @@ void gpgpu_sim_wrapper::set_l1cache_power(double read_hits, double read_misses,
 }
 // Lyhong_TODO: L1 cache is not distributed to each core or precisely allocated to each core. Is precision required?
 void gpgpu_sim_wrapper::set_Per_l1cache_power(
-    double Per_read_hits,
-    double Per_read_misses,
-    double Per_write_hits,
-    double Per_write_misses) {
+    const std::vector<float> &active_sm,
+    double read_hits,
+    double read_misses,
+    double write_hits,
+    double write_misses) {
+  unsigned active_cnt = 0;
   for (unsigned i = 0; i < num_cores; i++) {
-    p->sys.core[i].dcache.read_accesses =
-        Per_read_hits * p->sys.scaling_coefficients[DC_RH] +
-        Per_read_misses * p->sys.scaling_coefficients[DC_RM];
-    p->sys.core[i].dcache.read_misses =
-        Per_read_misses * p->sys.scaling_coefficients[DC_RM];
-    p->sys.core[i].dcache.write_accesses =
-        Per_write_hits * p->sys.scaling_coefficients[DC_WH] +
-        Per_write_misses * p->sys.scaling_coefficients[DC_WM];
-    p->sys.core[i].dcache.write_misses =
-        Per_write_misses * p->sys.scaling_coefficients[DC_WM];
-    sample_Per_perf_counters[i][DC_RH] = Per_read_hits;
-    sample_Per_perf_counters[i][DC_RM] = Per_read_misses;
-    sample_Per_perf_counters[i][DC_WH] = Per_write_hits;
-    sample_Per_perf_counters[i][DC_WM] = Per_write_misses;
+    if (active_sm[i] > 0)
+      active_cnt++;
+  }
+  if (active_cnt == 0) {
+    for (unsigned i = 0; i < num_cores; i++) {
+      p->sys.core[i].dcache.read_accesses = 0;
+      p->sys.core[i].dcache.read_misses = 0;
+      p->sys.core[i].dcache.write_accesses = 0;
+      p->sys.core[i].dcache.write_misses = 0;
+
+      sample_Per_perf_counters[i][DC_RH] = 0;
+      sample_Per_perf_counters[i][DC_RM] = 0;
+      sample_Per_perf_counters[i][DC_WH] = 0;
+      sample_Per_perf_counters[i][DC_WM] = 0;
+    }
+    return;
+  }
+  double Per_read_hits   = read_hits   / active_cnt;
+  double Per_read_misses = read_misses / active_cnt;
+  double Per_write_hits  = write_hits  / active_cnt;
+  double Per_write_misses= write_misses/ active_cnt;
+  for (unsigned i = 0; i < num_cores; i++) {
+    if(active_sm[i]) {
+      p->sys.core[i].dcache.read_accesses =
+          Per_read_hits * p->sys.scaling_coefficients[DC_RH] +
+          Per_read_misses * p->sys.scaling_coefficients[DC_RM];
+      p->sys.core[i].dcache.read_misses =
+          Per_read_misses * p->sys.scaling_coefficients[DC_RM];
+      p->sys.core[i].dcache.write_accesses =
+          Per_write_hits * p->sys.scaling_coefficients[DC_WH] +
+          Per_write_misses * p->sys.scaling_coefficients[DC_WM];
+      p->sys.core[i].dcache.write_misses =
+          Per_write_misses * p->sys.scaling_coefficients[DC_WM];
+      sample_Per_perf_counters[i][DC_RH] = Per_read_hits;
+      sample_Per_perf_counters[i][DC_RM] = Per_read_misses;
+      sample_Per_perf_counters[i][DC_WH] = Per_write_hits;
+      sample_Per_perf_counters[i][DC_WM] = Per_write_misses;
+    } else {
+      p->sys.core[i].dcache.read_accesses = 0;
+      p->sys.core[i].dcache.read_misses = 0;
+      p->sys.core[i].dcache.write_accesses = 0;
+      p->sys.core[i].dcache.write_misses = 0;
+      sample_Per_perf_counters[i][DC_RH] = 0;
+      sample_Per_perf_counters[i][DC_RM] = 0;
+      sample_Per_perf_counters[i][DC_WH] = 0;
+      sample_Per_perf_counters[i][DC_WM] = 0;
+    }
   }
 }
 
