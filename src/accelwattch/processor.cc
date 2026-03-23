@@ -540,7 +540,8 @@ void Processor::compute() {
   core.rt_power.reset();
   system_core backup_core0 = XML->sys.core[0];
   for (i = 0; i < numCore; i++) {
-    copy_core_runtime_stats(XML, i, 0);
+    if(Lyhong_Percore_sim)
+      copy_core_runtime_stats(XML, i, 0);
     cores[i]->executionTime =
         XML->sys.total_cycles / (XML->sys.core[0].clock_rate * 1e6);
     cores[i]->rt_power.reset();
@@ -556,7 +557,8 @@ void Processor::compute() {
       core.rt_power = core.rt_power + cores[i]->rt_power * pppm_t;
       rt_power = rt_power + cores[i]->rt_power * pppm_t;
     }
-    XML->sys.core[0] = backup_core0;
+    if(Lyhong_Percore_sim)
+      XML->sys.core[0] = backup_core0;
   }
 
   if (!XML->sys.Private_L2) {
