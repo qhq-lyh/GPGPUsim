@@ -479,7 +479,7 @@ Processor::Processor(ParseXML *XML_interface)
   //  final nodes globalClock.optimize_wire();
 }
 static void copy_core_runtime_stats(ParseXML *XML, int src, int dst) {
-  // 只拷贝“运行时统计量”，不要动结构配置
+  // 只拷贝“运行时统计量”
   XML->sys.core[dst].gpgpu_clock_gated_lanes = XML->sys.core[src].gpgpu_clock_gated_lanes;
   XML->sys.core[dst].total_cycles            = XML->sys.core[src].total_cycles;
   XML->sys.core[dst].busy_cycles             = XML->sys.core[src].busy_cycles;
@@ -507,27 +507,27 @@ static void copy_core_runtime_stats(ParseXML *XML, int src, int dst) {
   XML->sys.core[dst].cdb_mul_accesses        = XML->sys.core[src].cdb_mul_accesses;
   XML->sys.core[dst].cdb_fpu_accesses        = XML->sys.core[src].cdb_fpu_accesses;
 
-  // icache runtime counters
-  XML->sys.core[dst].icache.read_accesses    = XML->sys.core[src].icache.read_accesses;
-  XML->sys.core[dst].icache.read_misses      = XML->sys.core[src].icache.read_misses;
-  XML->sys.core[dst].icache.conflicts        = XML->sys.core[src].icache.conflicts;
+  // ccache runtime counters
+  XML->sys.core[dst].ccache.read_accesses    = XML->sys.core[src].ccache.read_accesses;
+  XML->sys.core[dst].ccache.read_misses      = XML->sys.core[src].ccache.read_misses;
 
-  // dcache / ccache / tcache runtime counters
+  // dcache / icache / tcache runtime counters
   XML->sys.core[dst].dcache.read_accesses    = XML->sys.core[src].dcache.read_accesses;
   XML->sys.core[dst].dcache.write_accesses   = XML->sys.core[src].dcache.write_accesses;
   XML->sys.core[dst].dcache.read_misses      = XML->sys.core[src].dcache.read_misses;
   XML->sys.core[dst].dcache.write_misses     = XML->sys.core[src].dcache.write_misses;
-  XML->sys.core[dst].dcache.conflicts        = XML->sys.core[src].dcache.conflicts;
 
-  XML->sys.core[dst].ccache.read_accesses    = XML->sys.core[src].ccache.read_accesses;
-  XML->sys.core[dst].ccache.write_accesses   = XML->sys.core[src].ccache.write_accesses;
-  XML->sys.core[dst].ccache.read_misses      = XML->sys.core[src].ccache.read_misses;
-  XML->sys.core[dst].ccache.write_misses     = XML->sys.core[src].ccache.write_misses;
-  XML->sys.core[dst].ccache.conflicts        = XML->sys.core[src].ccache.conflicts;
+  XML->sys.core[dst].icache.read_accesses    = XML->sys.core[src].icache.read_accesses;
+  XML->sys.core[dst].icache.read_misses      = XML->sys.core[src].icache.read_misses;
 
   XML->sys.core[dst].tcache.read_accesses    = XML->sys.core[src].tcache.read_accesses;
   XML->sys.core[dst].tcache.read_misses      = XML->sys.core[src].tcache.read_misses;
-  XML->sys.core[dst].tcache.conflicts        = XML->sys.core[src].tcache.conflicts;
+
+  // sharedmemory runtime counters
+  XML->sys.core[dst].sharedmemory.read_accesses  = XML->sys.core[src].sharedmemory.read_accesses;
+
+  // pipeline duty cycle
+  XML->sys.core[dst].pipeline_duty_cycle      = XML->sys.core[src].pipeline_duty_cycle;
 }
 void Processor::compute() {
   int i;
