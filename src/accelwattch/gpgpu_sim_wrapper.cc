@@ -197,7 +197,7 @@ void gpgpu_sim_wrapper::init_mcpat(
     g_power_simulation_enabled = power_sim_enabled;
     g_power_simulation_mode = power_sim_mode;
     g_dvfs_enabled = dvfs_enabled;
-    g_power_trace_enabled = trace_enabled;
+    g_power_trace_enabled = false;
     g_steady_power_levels_enabled = steady_state_enabled;
     g_power_trace_zlevel = zlevel;
     g_power_per_cycle_dump = power_per_cycle_dump;
@@ -258,9 +258,7 @@ void gpgpu_sim_wrapper::init_mcpat(
 
     mcpat_init = false;
     has_written_avg = false;
-    powerfile.open(g_power_filename);
-    int flg = chmod(g_power_filename, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-    assert(flg == 0);
+    // Lyhong: keep only lyhong_* reports for SM power runs.
   }
   lyhong_file.open(lyhong_filename_interface);
   if(!lyhong_file.is_open()) {
@@ -886,6 +884,7 @@ void gpgpu_sim_wrapper::power_metrics_calculations() {
 }
 
 void gpgpu_sim_wrapper::print_trace_files() {
+  if (!g_power_trace_enabled) return;
   open_files();
 
   for (unsigned i = 0; i < num_perf_counters; ++i) {
@@ -1570,7 +1569,15 @@ void gpgpu_sim_wrapper::update_components_power() {
       for (unsigned i = 0; i < num_cores; i++) {
         lyhong_file << "SM_" << i << "\t";
       }
-      lyhong_file << "Total_Power" << std::endl;
+      lyhong_file << "Total_SM_Power\t"
+                  << "L2CP\t"
+                  << "MCP\t"
+                  << "NOCP\t"
+                  << "DRAMP_HBM2\t"
+                  << "CONSTP\t"
+                  << "STATICP\t"
+                  << "Total_Non_SM_Power\t"
+                  << "Total_GPU_Power" << std::endl;
       if(Percore_detail) {
         for (unsigned i = 0; i < num_cores; i++)
           lyhong_SM_file << "SM_" << i << "_INT_MULP\t";
@@ -1612,10 +1619,13 @@ void gpgpu_sim_wrapper::update_components_power() {
     lyhong_file << std::fixed << std::setprecision(3);
     std::vector<double> sm_comp_sum(NUM_COMPONENTS_MODELLED, 0.0);
     for (unsigned i = 0; i < num_cores; i++) {
+      // SM-resident blocks. L2, memory controller, NoC, DRAM/HBM2, constant
+      // dynamic power, and global static power are reported as non-SM blocks.
       SM_core_power[i] = sample_Per_cmp_pwr[i][IBP] + 
                           sample_Per_cmp_pwr[i][ICP] + 
                           sample_Per_cmp_pwr[i][DCP] + 
                           sample_Per_cmp_pwr[i][TCP] + 
+                          sample_Per_cmp_pwr[i][CCP] +
                           sample_Per_cmp_pwr[i][SHRDP] + 
                           sample_Per_cmp_pwr[i][RFP] + 
                           sample_Per_cmp_pwr[i][INTP] + 
@@ -1644,6 +1654,7 @@ void gpgpu_sim_wrapper::update_components_power() {
       sm_comp_sum[ICP] += sample_Per_cmp_pwr[i][ICP];
       sm_comp_sum[DCP] += sample_Per_cmp_pwr[i][DCP];
       sm_comp_sum[TCP] += sample_Per_cmp_pwr[i][TCP];
+      sm_comp_sum[CCP] += sample_Per_cmp_pwr[i][CCP];
       sm_comp_sum[SHRDP] += sample_Per_cmp_pwr[i][SHRDP];
       sm_comp_sum[RFP] += sample_Per_cmp_pwr[i][RFP];
       sm_comp_sum[INTP] += sample_Per_cmp_pwr[i][INTP];
@@ -1666,11 +1677,27 @@ void gpgpu_sim_wrapper::update_components_power() {
       sm_comp_sum[INT_MUL32P] += sample_Per_cmp_pwr[i][INT_MUL32P];
       sm_comp_sum[INT_MUL24P] += sample_Per_cmp_pwr[i][INT_MUL24P];
     }
-    lyhong_file << Total_Power_SM << std::endl;
+    double Total_Power_Non_SM = sample_cmp_pwr[L2CP] +
+                                sample_cmp_pwr[MCP] +
+                                sample_cmp_pwr[NOCP] +
+                                sample_cmp_pwr[DRAMP] +
+                                sample_cmp_pwr[CONSTP] +
+                                sample_cmp_pwr[STATICP];
+    double Total_Power_GPU = Total_Power_SM + Total_Power_Non_SM;
+    lyhong_file << Total_Power_SM << "\t"
+                << sample_cmp_pwr[L2CP] << "\t"
+                << sample_cmp_pwr[MCP] << "\t"
+                << sample_cmp_pwr[NOCP] << "\t"
+                << sample_cmp_pwr[DRAMP] << "\t"
+                << sample_cmp_pwr[CONSTP] << "\t"
+                << sample_cmp_pwr[STATICP] << "\t"
+                << Total_Power_Non_SM << "\t"
+                << Total_Power_GPU << std::endl;
     lyhong_SM_file << "IBP: " << sm_comp_sum[IBP] << std::endl;
     lyhong_SM_file << "ICP: " << sm_comp_sum[ICP] << std::endl;
     lyhong_SM_file << "DCP: " << sm_comp_sum[DCP] << std::endl;
     lyhong_SM_file << "TCP: " << sm_comp_sum[TCP] << std::endl;
+    lyhong_SM_file << "CCP: " << sm_comp_sum[CCP] << std::endl;
     lyhong_SM_file << "SHRDP: " << sm_comp_sum[SHRDP] << std::endl;
     lyhong_SM_file << "RFP: " << sm_comp_sum[RFP] << std::endl;
     lyhong_SM_file << "INTP: " << sm_comp_sum[INTP] << std::endl;
@@ -1692,17 +1719,28 @@ void gpgpu_sim_wrapper::update_components_power() {
     lyhong_SM_file << "TEXP: " << sm_comp_sum[TEXP] << std::endl;
     lyhong_SM_file << "SCHEDP: " << sm_comp_sum[SCHEDP] << std::endl;
     lyhong_SM_file << "IDLE_COREP: " << sm_comp_sum[IDLE_COREP] << std::endl;
-    lyhong_SM_file << "PIPEP: " << sample_Per_cmp_pwr[0][PIPEP] << std::endl;
+    lyhong_SM_file << "PIPEP: " << sm_comp_sum[PIPEP] << std::endl;
+    lyhong_SM_file << "Total_SM_Power: " << Total_Power_SM << std::endl;
+    lyhong_SM_file << "Non_SM_L2CP: " << sample_cmp_pwr[L2CP] << std::endl;
+    lyhong_SM_file << "Non_SM_MCP: " << sample_cmp_pwr[MCP] << std::endl;
+    lyhong_SM_file << "Non_SM_NOCP: " << sample_cmp_pwr[NOCP] << std::endl;
+    lyhong_SM_file << "Non_SM_DRAMP_HBM2: " << sample_cmp_pwr[DRAMP] << std::endl;
+    lyhong_SM_file << "Non_SM_CONSTP: " << sample_cmp_pwr[CONSTP] << std::endl;
+    lyhong_SM_file << "Non_SM_STATICP: " << sample_cmp_pwr[STATICP] << std::endl;
+    lyhong_SM_file << "Total_Non_SM_Power: " << Total_Power_Non_SM << std::endl;
+    lyhong_SM_file << "Total_GPU_Power: " << Total_Power_GPU << std::endl;
     lyhong_SM_file.flush();
     lyhong_file.flush();
     
     powerfile << "L2CP: " << sample_cmp_pwr[L2CP] << std::endl;
     powerfile << "MCP: " << sample_cmp_pwr[MCP] << std::endl;
     powerfile << "NOCP: " << sample_cmp_pwr[NOCP] << std::endl;
-    powerfile << "DRAMP: " << sample_cmp_pwr[DRAMP] << std::endl;
+    powerfile << "DRAMP_HBM2: " << sample_cmp_pwr[DRAMP] << std::endl;
     powerfile << "CONSTP: " << sample_cmp_pwr[CONSTP] << std::endl;
     powerfile << "STATICP: " << sample_cmp_pwr[STATICP] << std::endl;
-    powerfile << "Sum: " << sample_cmp_pwr[L2CP] + sample_cmp_pwr[MCP] + sample_cmp_pwr[NOCP] + sample_cmp_pwr[DRAMP] + sample_cmp_pwr[CONSTP] + sample_cmp_pwr[STATICP] << std::endl;
+    powerfile << "Total_SM_Power: " << Total_Power_SM << std::endl;
+    powerfile << "Total_Non_SM_Power: " << Total_Power_Non_SM << std::endl;
+    powerfile << "Total_GPU_Power: " << Total_Power_GPU << std::endl;
     powerfile.flush();
 
     if(Percore_detail) {
