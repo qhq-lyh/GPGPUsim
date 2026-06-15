@@ -1708,6 +1708,10 @@ class shader_core_config : public core_config {
 
   // Jin: concurrent kernel on sm
   bool gpgpu_concurrent_kernel_sm;
+  char *gpgpu_concurrent_stream_sm_count;
+  char *gpgpu_concurrent_stream_sm_config_file;
+  unsigned gpgpu_concurrent_stream_sm_reload_interval;
+  bool gpgpu_concurrent_stream_sm_debug;
 
   bool perfect_inst_const_cache;
   unsigned inst_fetch_throughput;

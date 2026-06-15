@@ -4542,7 +4542,7 @@ unsigned simt_core_cluster::get_n_active_sms() const {
 }
 
 // add by lyhong
-unsigned gpgpu_shader_cta_issue_mode = 1; // 0 means issue cta to all cores, 1 means issue cta to even cores only
+unsigned gpgpu_shader_cta_issue_mode = 0; // 0 means issue cta to all cores, 1 means issue cta to even cores only
 unsigned simt_core_cluster::issue_block2core() {
   const unsigned max_pending_ctas = 4;
   for (unsigned core = 0; core < m_config->n_simt_cores_per_cluster; core++) {
@@ -4554,8 +4554,9 @@ unsigned simt_core_cluster::issue_block2core() {
       kernel_info_t *kernel;
       // Jin: fetch kernel according to concurrent kernel setting
       if (m_config->gpgpu_concurrent_kernel_sm) {  // concurrent kernel on sm
-        // always select latest issued kernel
-        kernel_info_t *k = m_gpu->select_kernel();
+        // Select a kernel allowed to issue on this physical SM.
+        kernel_info_t *k = m_gpu->select_kernel(sid);
+        if (k && m_core[core]->get_kernel() != k) m_core[core]->set_kernel(k);
         kernel = k;
       } else {
         // first select core kernel, if no more cta, get a new kernel
@@ -4590,6 +4591,10 @@ unsigned simt_core_cluster::issue_block2core() {
     if (m_core[core]->pending_ctas.size() > 0) {
       kernel_info_t *pending_cta = m_core[core]->pending_ctas.front();
       if (m_core[core]->can_issue_1block(*pending_cta)) {
+        if (m_config->gpgpu_concurrent_stream_sm_debug) {
+          printf("GPGPU-Sim: stream %llu kernel %u issue CTA on SM %u\n",
+                 pending_cta->get_streamID(), pending_cta->get_uid(), sid);
+        }
         m_core[core]->issue_block2core(*pending_cta);
         m_core[core]->pending_ctas.pop_front();
         num_blocks_issued++;

@@ -36,6 +36,8 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fstream>
+#include <sstream>
 #include "zlib.h"
 
 #include "dram.h"
@@ -643,6 +645,28 @@ void shader_core_config::reg_options(class OptionParser *opp) {
   option_parser_register(
       opp, "-gpgpu_concurrent_kernel_sm", OPT_BOOL, &gpgpu_concurrent_kernel_sm,
       "Support concurrent kernels on a SM (default = disabled)", "0");
+  option_parser_register(
+      opp, "-gpgpu_concurrent_stream_sm_count", OPT_CSTR,
+      &gpgpu_concurrent_stream_sm_count,
+      "Comma-separated stream:sm_count or stream:sm0|sm1 entries used to pin "
+      "concurrent trace streams to SM partitions",
+      "");
+  option_parser_register(
+      opp, "-gpgpu_concurrent_stream_sm_config_file", OPT_CSTR,
+      &gpgpu_concurrent_stream_sm_config_file,
+      "Path to a runtime-editable stream SM allocation file. If set, this "
+      "overrides -gpgpu_concurrent_stream_sm_count after each reload interval",
+      "");
+  option_parser_register(
+      opp, "-gpgpu_concurrent_stream_sm_reload_interval", OPT_UINT32,
+      &gpgpu_concurrent_stream_sm_reload_interval,
+      "Cycles between checks of -gpgpu_concurrent_stream_sm_config_file",
+      "1");
+  option_parser_register(
+      opp, "-gpgpu_concurrent_stream_sm_debug", OPT_BOOL,
+      &gpgpu_concurrent_stream_sm_debug,
+      "Print stream-to-SM CTA issue decisions for concurrent stream SM partitioning",
+      "0");
   option_parser_register(opp, "-gpgpu_perfect_inst_const_cache", OPT_BOOL,
                          &perfect_inst_const_cache,
                          "perfect inst and const cache mode, so all inst and "
@@ -876,19 +900,118 @@ void gpgpu_sim::decrement_kernel_latency() {
   }
 }
 
-kernel_info_t *gpgpu_sim::select_kernel() {
+const char *gpgpu_sim::current_stream_sm_count_spec() {
+  const char *file = m_shader_config->gpgpu_concurrent_stream_sm_config_file;
+  if (!file || !file[0]) return m_shader_config->gpgpu_concurrent_stream_sm_count;
+
+  unsigned long long now = gpu_sim_cycle + gpu_tot_sim_cycle;
+  unsigned interval = m_shader_config->gpgpu_concurrent_stream_sm_reload_interval;
+  if (interval == 0) interval = 1;
+  if (!m_stream_sm_count_cache.empty() &&
+      now < m_stream_sm_count_last_reload + interval) {
+    return m_stream_sm_count_cache.c_str();
+  }
+
+  m_stream_sm_count_last_reload = now;
+  std::ifstream in(file);
+  if (!in.good()) {
+    printf("GPGPU-Sim: cannot open -gpgpu_concurrent_stream_sm_config_file '%s'\n",
+           file);
+    abort();
+  }
+
+  std::string line;
+  while (std::getline(in, line)) {
+    size_t comment = line.find('#');
+    if (comment != std::string::npos) line = line.substr(0, comment);
+    size_t first = line.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) continue;
+    size_t last = line.find_last_not_of(" \t\r\n");
+    m_stream_sm_count_cache = line.substr(first, last - first + 1);
+    return m_stream_sm_count_cache.c_str();
+  }
+
+  printf("GPGPU-Sim: empty -gpgpu_concurrent_stream_sm_config_file '%s'\n", file);
+  abort();
+}
+
+static bool stream_sm_partition_allows(
+    const shader_core_config *shader_config, const char *spec,
+    kernel_info_t *kernel, unsigned shader_id) {
+  if (shader_id == (unsigned)-1) return true;
+  if (!spec || !spec[0]) return true;
+
+  std::stringstream spec_stream(spec);
+  std::string entry;
+  unsigned sm_base = 0;
+  const unsigned total_sms = shader_config->n_simt_clusters *
+                             shader_config->n_simt_cores_per_cluster;
+
+  while (std::getline(spec_stream, entry, ',')) {
+    size_t sep = entry.find(':');
+    if (sep == std::string::npos) {
+      printf("GPGPU-Sim: invalid stream SM allocation entry '%s'\n",
+             entry.c_str());
+      abort();
+    }
+
+    unsigned long long stream_id =
+        strtoull(entry.substr(0, sep).c_str(), NULL, 0);
+    std::string sm_spec = entry.substr(sep + 1);
+
+    if (sm_spec.find('|') != std::string::npos) {
+      bool matched_stream = (kernel->get_streamID() == stream_id);
+      std::stringstream sm_stream(sm_spec);
+      std::string sm_token;
+      while (std::getline(sm_stream, sm_token, '|')) {
+        size_t first = sm_token.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) continue;
+        unsigned sm_id = strtoul(sm_token.substr(first).c_str(), NULL, 0);
+        if (sm_id >= total_sms) {
+          printf("GPGPU-Sim: stream SM allocation '%s' references SM %u but GPU has %u\n",
+                 spec, sm_id, total_sms);
+          abort();
+        }
+        if (matched_stream && shader_id == sm_id) return true;
+      }
+      if (matched_stream) return false;
+      continue;
+    }
+
+    unsigned sm_count = strtoul(sm_spec.c_str(), NULL, 0);
+    unsigned sm_limit = sm_base + sm_count;
+    if (sm_limit > total_sms) {
+      printf("GPGPU-Sim: stream SM allocation '%s' assigns %u SMs but GPU has %u\n",
+             spec, sm_limit, total_sms);
+      abort();
+    }
+    if (kernel->get_streamID() == stream_id) {
+      return shader_id >= sm_base && shader_id < sm_limit;
+    }
+    sm_base = sm_limit;
+  }
+
+  return false;
+}
+
+void gpgpu_sim::record_kernel_start(kernel_info_t *kernel) {
+  unsigned launch_uid = kernel->get_uid();
+  if (std::find(m_executed_kernel_uids.begin(), m_executed_kernel_uids.end(),
+                launch_uid) == m_executed_kernel_uids.end()) {
+    kernel->start_cycle = gpu_sim_cycle + gpu_tot_sim_cycle;
+    m_executed_kernel_uids.push_back(launch_uid);
+    m_executed_kernel_names.push_back(kernel->name());
+  }
+}
+
+kernel_info_t *gpgpu_sim::select_kernel(unsigned shader_id) {
   if (m_running_kernels[m_last_issued_kernel] &&
       !m_running_kernels[m_last_issued_kernel]->no_more_ctas_to_run() &&
-      !m_running_kernels[m_last_issued_kernel]->m_kernel_TB_latency) {
-    unsigned launch_uid = m_running_kernels[m_last_issued_kernel]->get_uid();
-    if (std::find(m_executed_kernel_uids.begin(), m_executed_kernel_uids.end(),
-                  launch_uid) == m_executed_kernel_uids.end()) {
-      m_running_kernels[m_last_issued_kernel]->start_cycle =
-          gpu_sim_cycle + gpu_tot_sim_cycle;
-      m_executed_kernel_uids.push_back(launch_uid);
-      m_executed_kernel_names.push_back(
-          m_running_kernels[m_last_issued_kernel]->name());
-    }
+      !m_running_kernels[m_last_issued_kernel]->m_kernel_TB_latency &&
+      stream_sm_partition_allows(m_shader_config, current_stream_sm_count_spec(),
+                                 m_running_kernels[m_last_issued_kernel],
+                                 shader_id)) {
+    record_kernel_start(m_running_kernels[m_last_issued_kernel]);
     return m_running_kernels[m_last_issued_kernel];
   }
 
@@ -896,18 +1019,11 @@ kernel_info_t *gpgpu_sim::select_kernel() {
     unsigned idx =
         (n + m_last_issued_kernel + 1) % m_config.max_concurrent_kernel;
     if (kernel_more_cta_left(m_running_kernels[idx]) &&
-        !m_running_kernels[idx]->m_kernel_TB_latency) {
+        !m_running_kernels[idx]->m_kernel_TB_latency &&
+        stream_sm_partition_allows(m_shader_config, current_stream_sm_count_spec(),
+                                   m_running_kernels[idx], shader_id)) {
       m_last_issued_kernel = idx;
-      m_running_kernels[idx]->start_cycle = gpu_sim_cycle + gpu_tot_sim_cycle;
-      // record this kernel for stat print if it is the first time this kernel
-      // is selected for execution
-      unsigned launch_uid = m_running_kernels[idx]->get_uid();
-      assert(std::find(m_executed_kernel_uids.begin(),
-                       m_executed_kernel_uids.end(),
-                       launch_uid) == m_executed_kernel_uids.end());
-      m_executed_kernel_uids.push_back(launch_uid);
-      m_executed_kernel_names.push_back(m_running_kernels[idx]->name());
-
+      record_kernel_start(m_running_kernels[idx]);
       return m_running_kernels[idx];
     }
   }
@@ -976,6 +1092,7 @@ gpgpu_sim::gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
   gpgpu_ctx = ctx;
   m_shader_config = &m_config.m_shader_config;
   m_memory_config = &m_config.m_memory_config;
+  m_cluster = NULL;
   ctx->ptx_parser->set_ptx_warp_size(m_shader_config);
   ptx_file_line_stats_create_exposed_latency_tracker(m_config.num_shader());
 
@@ -984,6 +1101,9 @@ gpgpu_sim::gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
       config.g_power_simulation_enabled, config.g_power_config_name,
       config.g_power_simulation_mode, config.g_dvfs_enabled, m_config.num_shader());
 #endif
+
+  m_stream_sm_count_cache = "";
+  m_stream_sm_count_last_reload = 0;
 
   m_shader_stats = new shader_core_stats(m_shader_config);
   m_memory_stats = new memory_stats_t(m_config.num_shader(), m_shader_config,
@@ -1210,8 +1330,14 @@ void gpgpu_sim::init() {
 
   reinit_clock_domains();
   gpgpu_ctx->func_sim->set_param_gpgpu_num_shaders(m_config.num_shader());
-  for (unsigned i = 0; i < m_shader_config->n_simt_clusters; i++)
+  if (m_cluster == NULL) createSIMTCluster();
+  for (unsigned i = 0; i < m_shader_config->n_simt_clusters; i++) {
+    if (m_cluster[i] == NULL) {
+      fprintf(stderr, "GPGPU-Sim error: SIMT cluster %u is not initialized after createSIMTCluster()\n", i);
+      abort();
+    }
     m_cluster[i]->reinit();
+  }
   m_shader_stats->new_grid();
   // initialize the control-flow, memory access, memory latency logger
   if (m_config.g_visualizer_enabled) {

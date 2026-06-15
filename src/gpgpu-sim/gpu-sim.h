@@ -630,7 +630,9 @@ class gpgpu_sim : public gpgpu_t {
   bool get_more_cta_left() const;
   bool kernel_more_cta_left(kernel_info_t *kernel) const;
   bool hit_max_cta_count() const;
-  kernel_info_t *select_kernel();
+  kernel_info_t *select_kernel(unsigned shader_id = (unsigned)-1);
+  void record_kernel_start(kernel_info_t *kernel);
+  const char *current_stream_sm_count_spec();
   PowerscalingCoefficients *get_scaling_coeffs();
   void decrement_kernel_latency();
 
@@ -701,6 +703,8 @@ class gpgpu_sim : public gpgpu_t {
 
   std::vector<kernel_info_t *> m_running_kernels;
   unsigned m_last_issued_kernel;
+  std::string m_stream_sm_count_cache;
+  unsigned long long m_stream_sm_count_last_reload;
 
   std::list<unsigned> m_finished_kernel;
   // m_total_cta_launched == per-kernel count. gpu_tot_issued_cta == global
@@ -817,9 +821,7 @@ class gpgpu_sim : public gpgpu_t {
 class exec_gpgpu_sim : public gpgpu_sim {
  public:
   exec_gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
-      : gpgpu_sim(config, ctx) {
-    createSIMTCluster();
-  }
+      : gpgpu_sim(config, ctx) {}
 
   virtual void createSIMTCluster();
 };
@@ -831,9 +833,7 @@ class exec_gpgpu_sim : public gpgpu_sim {
 class sst_gpgpu_sim : public gpgpu_sim {
  public:
   sst_gpgpu_sim(const gpgpu_sim_config &config, gpgpu_context *ctx)
-      : gpgpu_sim(config, ctx) {
-    createSIMTCluster();
-  }
+      : gpgpu_sim(config, ctx) {}
 
   // SST memory handling
   std::vector<std::deque<mem_fetch *>>
