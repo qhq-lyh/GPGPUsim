@@ -1569,15 +1569,9 @@ void gpgpu_sim_wrapper::update_components_power() {
       for (unsigned i = 0; i < num_cores; i++) {
         lyhong_file << "SM_" << i << "\t";
       }
-      lyhong_file << "Total_SM_Power\t"
-                  << "L2CP\t"
-                  << "MCP\t"
-                  << "NOCP\t"
-                  << "DRAMP_HBM2\t"
-                  << "CONSTP\t"
-                  << "STATICP\t"
-                  << "Total_Non_SM_Power\t"
-                  << "Total_GPU_Power" << std::endl;
+      lyhong_file << "L2_cache\t"
+                  << "HBM2_0\t"
+                  << "HBM2_1" << std::endl;
       if(Percore_detail) {
         for (unsigned i = 0; i < num_cores; i++)
           lyhong_SM_file << "SM_" << i << "_INT_MULP\t";
@@ -1684,15 +1678,10 @@ void gpgpu_sim_wrapper::update_components_power() {
                                 sample_cmp_pwr[CONSTP] +
                                 sample_cmp_pwr[STATICP];
     double Total_Power_GPU = Total_Power_SM + Total_Power_Non_SM;
-    lyhong_file << Total_Power_SM << "\t"
-                << sample_cmp_pwr[L2CP] << "\t"
-                << sample_cmp_pwr[MCP] << "\t"
-                << sample_cmp_pwr[NOCP] << "\t"
-                << sample_cmp_pwr[DRAMP] << "\t"
-                << sample_cmp_pwr[CONSTP] << "\t"
-                << sample_cmp_pwr[STATICP] << "\t"
-                << Total_Power_Non_SM << "\t"
-                << Total_Power_GPU << std::endl;
+    const double hbm2_half_power = sample_cmp_pwr[DRAMP] * 0.5;
+    lyhong_file << sample_cmp_pwr[L2CP] << "\t"
+                << hbm2_half_power << "\t"
+                << hbm2_half_power << std::endl;
     lyhong_SM_file << "IBP: " << sm_comp_sum[IBP] << std::endl;
     lyhong_SM_file << "ICP: " << sm_comp_sum[ICP] << std::endl;
     lyhong_SM_file << "DCP: " << sm_comp_sum[DCP] << std::endl;
