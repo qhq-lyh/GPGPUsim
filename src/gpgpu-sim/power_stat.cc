@@ -59,6 +59,7 @@ power_mem_stat_t::power_mem_stat_t(const memory_config *mem_config,
 
 void power_stat_t::clear() {
   for (unsigned i = 0; i < NUM_STAT_IDX; ++i) {
+    for (auto &stats : pwr_mem_stat->per_core_cache_stats[i]) stats.clear();
     pwr_mem_stat->core_cache_stats[i].clear();
     pwr_mem_stat->l2_cache_stats[i].clear();
     for (unsigned j = 0; j < m_config->num_shader(); ++j) {
@@ -116,6 +117,7 @@ void power_mem_stat_t::init() {
       (unsigned *)calloc(m_core_config->num_shader(), sizeof(unsigned));
 
   for (unsigned i = 0; i < NUM_STAT_IDX; ++i) {
+    per_core_cache_stats[i].resize(m_core_config->num_shader());
     core_cache_stats[i].clear();
     l2_cache_stats[i].clear();
 
@@ -138,6 +140,7 @@ void power_mem_stat_t::init() {
 }
 
 void power_mem_stat_t::save_stats() {
+  per_core_cache_stats[PREV_STAT_IDX] = per_core_cache_stats[CURRENT_STAT_IDX];
   core_cache_stats[PREV_STAT_IDX] = core_cache_stats[CURRENT_STAT_IDX];
   l2_cache_stats[PREV_STAT_IDX] = l2_cache_stats[CURRENT_STAT_IDX];
 
@@ -487,6 +490,7 @@ power_stat_t::power_stat_t(const shader_core_config *shader_config,
   m_average_pipeline_duty_cycle = average_pipeline_duty_cycle;
   m_Per_average_pipeline_duty_cycle = Per_average_pipeline_duty_cycle;
   m_active_sms = active_sms;
+  per_sm_active_cycles.resize(shader_config->num_shader(), 0.0f);
   m_config = shader_config;
   m_mem_config = mem_config;
   l1r_hits_kernel = 0;

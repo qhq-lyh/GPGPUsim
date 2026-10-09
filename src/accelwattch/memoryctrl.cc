@@ -660,33 +660,29 @@ void MCFrontEnd::computeEnergy(bool is_tdp) {
         XML->sys.mc.memory_writes * mcp.llcBlockSize * 8.0 / mcp.dataBusWidth;
     writeBuffer->rtp_stats = writeBuffer->stats_t;
 
+    // Shared coalescing logic must retain the original GPU-wide cache input.
+    // The wrapper supplies it before runtime compute in per-SM mode.
+    double cache_reads = has_gpu_cache_activity ? gpu_cache_reads :
+        XML->sys.core[0].dcache.read_accesses +
+        XML->sys.core[0].ccache.read_accesses + XML->sys.core[0].tcache.read_accesses;
+    double cache_writes = has_gpu_cache_activity ? gpu_cache_writes :
+        XML->sys.core[0].dcache.write_accesses +
+        XML->sys.core[0].ccache.write_accesses + XML->sys.core[0].tcache.write_accesses;
     // Pending request table
     // Co-alesce all misses in caches and add an entry for them in PRT
     // TODO: Change 0 to ithCore and move to LSU (Syed)
     // TODO: Do these accesses represent coalesced accesses?
-    PRT->stats_t.readAc.access = XML->sys.core[0].dcache.read_accesses +
-                                 XML->sys.core[0].ccache.read_accesses +
-                                 XML->sys.core[0].tcache.read_accesses;
-    PRT->stats_t.writeAc.access = XML->sys.core[0].dcache.write_accesses +
-                                  XML->sys.core[0].ccache.write_accesses +
-                                  XML->sys.core[0].tcache.write_accesses;
+    PRT->stats_t.readAc.access = cache_reads;
+    PRT->stats_t.writeAc.access = cache_writes;
     PRT->rtp_stats = PRT->stats_t;
 
-    threadMasks->stats_t.readAc.access = XML->sys.core[0].dcache.read_accesses +
-                                         XML->sys.core[0].ccache.read_accesses +
-                                         XML->sys.core[0].tcache.read_accesses;
+    threadMasks->stats_t.readAc.access = cache_reads;
     threadMasks->stats_t.writeAc.access =
-        XML->sys.core[0].dcache.write_accesses +
-        XML->sys.core[0].ccache.write_accesses +
-        XML->sys.core[0].tcache.write_accesses;
+        cache_writes;
     threadMasks->rtp_stats = threadMasks->stats_t;
 
-    PRC->stats_t.readAc.access = XML->sys.core[0].dcache.read_accesses +
-                                 XML->sys.core[0].ccache.read_accesses +
-                                 XML->sys.core[0].tcache.read_accesses;
-    PRC->stats_t.writeAc.access = XML->sys.core[0].dcache.write_accesses +
-                                  XML->sys.core[0].ccache.write_accesses +
-                                  XML->sys.core[0].tcache.write_accesses;
+    PRC->stats_t.readAc.access = cache_reads;
+    PRC->stats_t.writeAc.access = cache_writes;
     PRC->rtp_stats = threadMasks->stats_t;
   }
 

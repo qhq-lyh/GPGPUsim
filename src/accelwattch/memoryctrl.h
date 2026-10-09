@@ -85,6 +85,9 @@ class MCPHY : public Component {
 
 class MCFrontEnd : public Component {
  public:
+  bool has_gpu_cache_activity = false;
+  double gpu_cache_reads = 0;
+  double gpu_cache_writes = 0;
   ParseXML *XML;
   InputParameter interface_ip;
   enum MemoryCtrl_type mc_type;

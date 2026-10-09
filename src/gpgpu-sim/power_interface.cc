@@ -165,7 +165,7 @@ void mcpat_cycle(const gpgpu_sim_config &config,
                                   power_stats->get_ialu_accessess(0),
                                   power_stats->get_tot_sfu_accessess(0));
 
-      wrapper->set_avg_active_threads(power_stats->get_active_threads(0)); 
+      wrapper->set_avg_active_threads(power_stats->get_active_threads(0));
       // Average active lanes for sp and sfu pipelines
       float avg_sp_active_lanes =
           (power_stats->get_sp_active_lanes()) / stat_sample_freq;
@@ -204,34 +204,37 @@ void mcpat_cycle(const gpgpu_sim_config &config,
       float num_idle_core = num_cores - active_sms;
       wrapper->set_num_cores(num_cores);
       wrapper->set_idle_core_power(num_idle_core);
-      wrapper->set_Per_idle_core_power(active_sm_norm);
+      std::vector<float> window_active(num_cores);
+      for (unsigned sm = 0; sm < num_cores; ++sm)
+        window_active[sm] = power_stats->per_sm_active_cycles[sm] / stat_sample_freq;
+      wrapper->set_Per_idle_core_power(window_active);
       wrapper->set_Per_inst_power(
           shdr_config->gpgpu_clock_gated_lanes, stat_sample_freq,
           stat_sample_freq, power_stats->Per_get_total_inst(0),
           power_stats->Per_get_total_int_inst(0),
           power_stats->Per_get_total_fp_inst(0),
-          power_stats->get_l1d_read_accesses(0),
-          power_stats->get_l1d_write_accesses(0),
-          power_stats->Per_get_committed_inst(0));        // Lyhong_TODO: l1d read / write is summary
+          power_stats->Per_get_l1d_read_accesses(0),
+          power_stats->Per_get_l1d_write_accesses(0),
+          power_stats->Per_get_committed_inst(0));
       wrapper->set_Per_regfile_power(
           power_stats->Per_get_regfile_reads(0),
           power_stats->Per_get_regfile_writes(0),
           power_stats->Per_get_non_regfile_operands(0));
-      wrapper->set_Per_icache_power(lyhong_active_sm,
-          power_stats->get_inst_c_hits(0),
-          power_stats->get_inst_c_misses(0));        // Lyhong_TODO: simply / active_sms
+      wrapper->set_Per_icache_power(
+          power_stats->Per_get_inst_c_hits(0),
+          power_stats->Per_get_inst_c_misses(0));
       std::vector<double> misses(shdr_config->num_shader(), 0.0);
       wrapper->set_Per_ccache_power(
           power_stats->Per_get_const_accessess(0), misses);
-      wrapper->set_Per_tcache_power(lyhong_active_sm,
-          power_stats->get_texture_c_hits(), 
-          power_stats->get_texture_c_misses());      // Lyhong_TODO: simply / active_sms
+      wrapper->set_Per_tcache_power(
+          power_stats->Per_get_texture_c_hits(),
+          power_stats->Per_get_texture_c_misses());
       wrapper->set_Per_shrd_mem_power(power_stats->Per_get_shmem_access(0));
-      wrapper->set_Per_l1cache_power(lyhong_active_sm,
-          power_stats->get_l1d_read_hits(0),
-          power_stats->get_l1d_read_misses(0),
-          power_stats->get_l1d_write_hits(0),
-          power_stats->get_l1d_write_misses(0));         //  Lyhong_TODO: simply / active_sms
+      wrapper->set_Per_l1cache_power(
+          power_stats->Per_get_l1d_read_hits(0),
+          power_stats->Per_get_l1d_read_misses(0),
+          power_stats->Per_get_l1d_write_hits(0),
+          power_stats->Per_get_l1d_write_misses(0));
       wrapper->set_l2cache_power(
           power_stats->get_l2_read_hits(0), power_stats->get_l2_read_misses(0),
           power_stats->get_l2_write_hits(0), power_stats->get_l2_write_misses(0));
@@ -239,16 +242,23 @@ void mcpat_cycle(const gpgpu_sim_config &config,
       // Lyhong_TODO: This constant may not need to be divided by num_core
       std::vector<double> Per_pipeline_duty_cycle(shdr_config->num_shader(), 0.0);
       auto *acc = power_stats->m_Per_average_pipeline_duty_cycle;
-      for (unsigned i = 0; i < shdr_config->num_shader(); i++) {
-        double value_duty = (*acc)[i] / stat_sample_freq;
-        Per_pipeline_duty_cycle[i] =
-            (value_duty) < (0.8 / shdr_config->num_shader())
-                ? (value_duty) 
-                : (0.8 / shdr_config->num_shader());
-      }
+      double total_duty = 0;
+      for (double duty : *acc) total_duty += duty / stat_sample_freq;
+      // Apply the original aggregate cap to the window, retaining its exact
+      // floating-point total while distributing it by local pipeline activity.
+      double capped_duty = std::min(0.8, static_cast<double>(
+          *power_stats->m_average_pipeline_duty_cycle / stat_sample_freq));
+      double duty_scale = total_duty > 0 ? capped_duty / total_duty : 0;
+      for (unsigned i = 0; i < shdr_config->num_shader(); ++i)
+        Per_pipeline_duty_cycle[i] = (*acc)[i] / stat_sample_freq * duty_scale;
       wrapper->set_Per_duty_cycle_power(Per_pipeline_duty_cycle);
 
       // Memory Controller
+      wrapper->set_mem_ctrl_cache_activity(
+          power_stats->get_l1d_read_hits(0), power_stats->get_l1d_read_misses(0),
+          power_stats->get_l1d_write_hits(0), power_stats->get_l1d_write_misses(0),
+          power_stats->get_const_accessess(0), power_stats->get_texture_c_hits(),
+          power_stats->get_texture_c_misses());
       wrapper->set_mem_ctrl_power(power_stats->get_dram_rd(0),
                                   power_stats->get_dram_wr(0),
                                   power_stats->get_dram_pre(0));
@@ -278,12 +288,9 @@ void mcpat_cycle(const gpgpu_sim_config &config,
       std::vector<double> Per_avg_sfu_active_lanes = power_stats->Per_get_sfu_active_lanes();
       // cout<<"Lyhong Test4"<<std::endl;
       // cout<<"test?: "<<Per_avg_sp_active_lanes.size()<<"   "<<Per_avg_sfu_active_lanes.size()<<std::endl;
-      for(unsigned i = 0; i < num_cores; i++) {
-        // cout<<"test?: "<<Per_avg_sp_active_lanes[i]<<"   "<<Per_avg_sfu_active_lanes[i]<<std::endl;
-        if (Per_avg_sp_active_lanes[i] > (32.0 / num_cores)) Per_avg_sp_active_lanes[i] = (32.0 / num_cores);
-        if (Per_avg_sfu_active_lanes[i] > (32.0 / num_cores)) Per_avg_sfu_active_lanes[i] = (32.0 / num_cores);
-        assert(Per_avg_sp_active_lanes[i] <= (32 / num_cores));
-        assert(Per_avg_sfu_active_lanes[i] <= (32 / num_cores));
+      for (unsigned i = 0; i < num_cores; ++i) {
+        Per_avg_sp_active_lanes[i] = std::min(32.0, Per_avg_sp_active_lanes[i] / stat_sample_freq);
+        Per_avg_sfu_active_lanes[i] = std::min(32.0, Per_avg_sfu_active_lanes[i] / stat_sample_freq);
       }
       // cout<<"Lyhong Test5"<<std::endl;
       wrapper->set_Per_active_lanes_power(Per_avg_sp_active_lanes, Per_avg_sfu_active_lanes);
@@ -296,7 +303,7 @@ void mcpat_cycle(const gpgpu_sim_config &config,
       wrapper->set_NoC_power(
           n_icnt_mem_to_simt +
           n_icnt_simt_to_mem);  // Number of flits traversing the interconnect
-      
+
       wrapper->compute();
 
       wrapper->update_components_power();

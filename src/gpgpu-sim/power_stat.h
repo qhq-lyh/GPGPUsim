@@ -107,6 +107,7 @@ class power_core_stat_t : public shader_core_power_stats_pod {
 
 struct mem_power_stats_pod {
   // [CURRENT_STAT_IDX] = CURRENT_STAT_IDX stat, [PREV_STAT_IDX] = last reading
+  std::vector<cache_stats> per_core_cache_stats[NUM_STAT_IDX];
   class cache_stats core_cache_stats[NUM_STAT_IDX];  // Total core stats
   class cache_stats l2_cache_stats[NUM_STAT_IDX];    // Total L2 partition stats
 
@@ -160,8 +161,10 @@ class power_stat_t {
       std::fill(m_Per_average_pipeline_duty_cycle->begin(),
                 m_Per_average_pipeline_duty_cycle->end(), 0.0f);
     }
+    std::fill(per_sm_active_cycles.begin(), per_sm_active_cycles.end(), 0.0f);
     *m_active_sms = 0;
   }
+  std::vector<float> per_sm_active_cycles;
   void clear();
   unsigned l1i_misses_kernel;
   unsigned l1i_hits_kernel;
@@ -921,7 +924,7 @@ class power_stat_t {
     std::vector<double> inst_per_core(num_shader, 0.0);
     for (unsigned i = 0; i < m_config->num_shader(); i++) {
       inst_per_core[i] = (((pwr_core_stat->m_active_sp_lanes[CURRENT_STAT_IDX][i]) -
-                    (pwr_core_stat->m_active_sp_lanes[PREV_STAT_IDX][i])) / num_shader) / m_config->gpgpu_num_sp_units;
+                    (pwr_core_stat->m_active_sp_lanes[PREV_STAT_IDX][i])) ) / m_config->gpgpu_num_sp_units;
     }
     return inst_per_core;
   }
@@ -941,7 +944,7 @@ class power_stat_t {
     std::vector<double> inst_per_core(num_shader, 0.0);
     for (unsigned i = 0; i < m_config->num_shader(); i++) {
       inst_per_core[i] = (((pwr_core_stat->m_active_sfu_lanes[CURRENT_STAT_IDX][i]) -
-                    (pwr_core_stat->m_active_sfu_lanes[PREV_STAT_IDX][i])) / num_shader) / m_config->gpgpu_num_sfu_units;
+                    (pwr_core_stat->m_active_sfu_lanes[PREV_STAT_IDX][i])) ) / m_config->gpgpu_num_sfu_units;
     }
     return inst_per_core;
   }
@@ -1167,6 +1170,228 @@ class power_stat_t {
                     (pwr_core_stat->m_num_tex_inst[PREV_STAT_IDX][i]);
     }
     return total_inst;
+  }
+
+  double get_sm_texture_c_accesses(unsigned sm) {
+    enum mem_access_type access_type[] = {TEXTURE_ACC_R};
+    enum cache_request_status request_status[] = {HIT, MISS, HIT_RESERVED};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+               access_type, num_access_type, request_status,
+               num_request_status)) -
+           (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+               access_type, num_access_type, request_status,
+               num_request_status));
+  }
+  std::vector<double> Per_get_texture_c_accesses() {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_texture_c_accesses(sm);
+    return values;
+  }
+  double get_sm_texture_c_misses(unsigned sm) {
+    enum mem_access_type access_type[] = {TEXTURE_ACC_R};
+    enum cache_request_status request_status[] = {MISS};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+               access_type, num_access_type, request_status,
+               num_request_status)) -
+           (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+               access_type, num_access_type, request_status,
+               num_request_status));
+  }
+  std::vector<double> Per_get_texture_c_misses() {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_texture_c_misses(sm);
+    return values;
+  }
+  double get_sm_texture_c_hits(unsigned sm) {
+    return (get_sm_texture_c_accesses(sm) - get_sm_texture_c_misses(sm));
+  }
+  std::vector<double> Per_get_texture_c_hits() {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_texture_c_hits(sm);
+    return values;
+  }
+  double get_sm_inst_c_accesses(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {INST_ACC_R};
+    enum cache_request_status request_status[] = {HIT, MISS, HIT_RESERVED};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+    if (aggregate_stat)
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    else
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+  }
+  std::vector<double> Per_get_inst_c_accesses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_inst_c_accesses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_inst_c_misses(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {INST_ACC_R};
+    enum cache_request_status request_status[] = {MISS};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+    if (aggregate_stat)
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    else
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+  }
+  std::vector<double> Per_get_inst_c_misses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_inst_c_misses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_inst_c_hits(unsigned sm, bool aggregate_stat) {
+    return (get_sm_inst_c_accesses(sm, aggregate_stat) -
+            get_sm_inst_c_misses(sm, aggregate_stat));
+  }
+  std::vector<double> Per_get_inst_c_hits(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_inst_c_hits(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_read_accesses(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {GLOBAL_ACC_R, LOCAL_ACC_R};
+    enum cache_request_status request_status[] = {HIT, MISS, SECTOR_MISS};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    if (aggregate_stat) {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    } else {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+    }
+  }
+  std::vector<double> Per_get_l1d_read_accesses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_read_accesses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_read_misses(unsigned sm, bool aggregate_stat) {
+    return (get_sm_l1d_read_accesses(sm, aggregate_stat) -
+            get_sm_l1d_read_hits(sm, aggregate_stat));
+  }
+  std::vector<double> Per_get_l1d_read_misses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_read_misses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_read_hits(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {GLOBAL_ACC_R, LOCAL_ACC_R};
+    enum cache_request_status request_status[] = {HIT, MSHR_HIT};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    if (aggregate_stat) {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    } else {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+    }
+  }
+  std::vector<double> Per_get_l1d_read_hits(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_read_hits(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_write_accesses(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {GLOBAL_ACC_W, LOCAL_ACC_W};
+    enum cache_request_status request_status[] = {HIT, MISS, SECTOR_MISS};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    if (aggregate_stat) {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    } else {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+    }
+  }
+  std::vector<double> Per_get_l1d_write_accesses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_write_accesses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_write_misses(unsigned sm, bool aggregate_stat) {
+    return (get_sm_l1d_write_accesses(sm, aggregate_stat) -
+            get_sm_l1d_write_hits(sm, aggregate_stat));
+  }
+  std::vector<double> Per_get_l1d_write_misses(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_write_misses(sm, aggregate_stat);
+    return values;
+  }
+  double get_sm_l1d_write_hits(unsigned sm, bool aggregate_stat) {
+    enum mem_access_type access_type[] = {GLOBAL_ACC_W, LOCAL_ACC_W};
+    enum cache_request_status request_status[] = {HIT, MSHR_HIT};
+    unsigned num_access_type =
+        sizeof(access_type) / sizeof(enum mem_access_type);
+    unsigned num_request_status =
+        sizeof(request_status) / sizeof(enum cache_request_status);
+
+    if (aggregate_stat) {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+          access_type, num_access_type, request_status, num_request_status));
+    } else {
+      return (pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status)) -
+             (pwr_mem_stat->per_core_cache_stats[PREV_STAT_IDX][sm].get_stats(
+                 access_type, num_access_type, request_status,
+                 num_request_status));
+    }
+  }
+  std::vector<double> Per_get_l1d_write_hits(bool aggregate_stat = false) {
+    std::vector<double> values(m_config->num_shader());
+    for (unsigned sm = 0; sm < values.size(); ++sm) values[sm] = get_sm_l1d_write_hits(sm, aggregate_stat);
+    return values;
   }
 
   double get_constant_c_accesses() {

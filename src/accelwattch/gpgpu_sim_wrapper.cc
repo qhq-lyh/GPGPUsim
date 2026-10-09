@@ -110,10 +110,10 @@ gpgpu_sim_wrapper::gpgpu_sim_wrapper(bool power_simulation_enabled,
   }
   initpower_coeff.resize(NUM_PERFORMANCE_COUNTERS, 0);
   effpower_coeff.resize(NUM_PERFORMANCE_COUNTERS, 0);
-  #if Lyhong_Percore_sim
+  if (Lyhong_Percore_sim) {
   initpower_coeff_per_core.assign(n_shader, std::vector<double>(NUM_PERFORMANCE_COUNTERS, 0.0));
   effpower_coeff_per_core.assign(n_shader, std::vector<double>(NUM_PERFORMANCE_COUNTERS, 0.0));
-  #endif
+  }
   const_dynamic_power = 0;
   proc_power = 0;
 
@@ -197,7 +197,7 @@ void gpgpu_sim_wrapper::init_mcpat(
     g_power_simulation_enabled = power_sim_enabled;
     g_power_simulation_mode = power_sim_mode;
     g_dvfs_enabled = dvfs_enabled;
-    g_power_trace_enabled = false;
+    g_power_trace_enabled = trace_enabled;
     g_steady_power_levels_enabled = steady_state_enabled;
     g_power_trace_zlevel = zlevel;
     g_power_per_cycle_dump = power_per_cycle_dump;
@@ -258,16 +258,16 @@ void gpgpu_sim_wrapper::init_mcpat(
 
     mcpat_init = false;
     has_written_avg = false;
-    // Lyhong: keep only lyhong_* reports for SM power runs.
+    powerfile.open(g_power_filename);
   }
-  lyhong_file.open(lyhong_filename_interface);
+  if (!lyhong_file.is_open()) lyhong_file.open(lyhong_filename_interface);
   if(!lyhong_file.is_open()) {
     powerfile << "lyhong_print: Error - could not open lyhong_file. " << std::endl; 
   }
   int lyhong_flg = chmod(lyhong_filename_interface, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
   assert(lyhong_flg == 0);
   if(Lyhong_Percore_sim) {
-    lyhong_SM_file.open(lyhong_SM_filename_interface);
+    if (!lyhong_SM_file.is_open()) lyhong_SM_file.open(lyhong_SM_filename_interface);
     if(!lyhong_SM_file.is_open()) {
       powerfile << "lyhong_SM_print: Error - could not open lyhong_SM_file. " << std::endl; 
     }
@@ -322,7 +322,7 @@ void gpgpu_sim_wrapper::set_inst_power(bool clk_gated_lanes, double tot_cycles,
 void gpgpu_sim_wrapper::set_Per_inst_power(bool clk_gated_lanes, double tot_cycles,
                                           double busy_cycles, const std::vector<double> &Per_tot_inst,
                                           const std::vector<double> &Per_int_inst, const std::vector<double> &Per_fp_inst,
-                                          double Per_load_inst, double Per_store_inst,
+                                          const std::vector<double> &Per_load_inst, const std::vector<double> &Per_store_inst,
                                           const std::vector<double> &Per_committed_inst) {
   for (unsigned i = 0; i < num_cores; i++) {
     p->sys.core[i].gpgpu_clock_gated_lanes = clk_gated_lanes;
@@ -339,8 +339,8 @@ void gpgpu_sim_wrapper::set_Per_inst_power(bool clk_gated_lanes, double tot_cycl
     sample_Per_perf_counters[i][TOT_INST] = Per_tot_inst[i];
 
     // L1 cache is not distributed to each core or precisely allocated to each core. Is precision required?
-    p->sys.core[i].load_instructions  = Per_load_inst;
-    p->sys.core[i].store_instructions = Per_store_inst;
+    p->sys.core[i].load_instructions  = Per_load_inst[i];
+    p->sys.core[i].store_instructions = Per_store_inst[i];
   }
 }
 
@@ -381,40 +381,16 @@ void gpgpu_sim_wrapper::set_icache_power(double hits, double misses) {
   sample_perf_counters[IC_H] = hits;
   sample_perf_counters[IC_M] = misses;
 }
-void gpgpu_sim_wrapper::set_Per_icache_power(const std::vector<float> &active_sm,
-                                            double hits,
-                                            double misses) {
-  unsigned active_cnt = 0;
-  for (unsigned i = 0; i < num_cores; i++) {
-    if (active_sm[i])
-      active_cnt++;
-  }
-  if (active_cnt == 0) {
-    for (unsigned i = 0; i < num_cores; i++) {
-      p->sys.core[i].icache.read_accesses = 0;
-      p->sys.core[i].icache.read_misses = 0;
-      sample_Per_perf_counters[i][IC_H] = 0;
-      sample_Per_perf_counters[i][IC_M] = 0;
-    }
-    return;
-  }
-  double Per_hits   = hits   / active_cnt;
-  double Per_misses = misses / active_cnt;
-  for (unsigned i = 0; i < num_cores; i++) {
-    if (active_sm[i]) {
-      p->sys.core[i].icache.read_accesses =
-          Per_hits * p->sys.scaling_coefficients[IC_H] +
-          Per_misses * p->sys.scaling_coefficients[IC_M];
-      p->sys.core[i].icache.read_misses =
-          Per_misses * p->sys.scaling_coefficients[IC_M];
-      sample_Per_perf_counters[i][IC_H] = Per_hits;
-      sample_Per_perf_counters[i][IC_M] = Per_misses;
-    } else {
-      p->sys.core[i].icache.read_accesses = 0;
-      p->sys.core[i].icache.read_misses = 0;
-      sample_Per_perf_counters[i][IC_H] = 0;
-      sample_Per_perf_counters[i][IC_M] = 0;
-    }
+void gpgpu_sim_wrapper::set_Per_icache_power(const std::vector<double> &hits, const std::vector<double> &misses) {
+  for (unsigned i = 0; i < num_cores; ++i) {
+
+  p->sys.core[i].icache.read_accesses =
+      hits[i] * p->sys.scaling_coefficients[IC_H] +
+      misses[i] * p->sys.scaling_coefficients[IC_M];
+  p->sys.core[i].icache.read_misses =
+      misses[i] * p->sys.scaling_coefficients[IC_M];
+  sample_Per_perf_counters[i][IC_H] = hits[i];
+  sample_Per_perf_counters[i][IC_M] = misses[i];
   }
 }
 
@@ -453,41 +429,18 @@ void gpgpu_sim_wrapper::set_tcache_power(double hits, double misses) {
   // TODO: coalescing logic is counted as part of the caches power (this is not
   // valid for no-caches architectures)
 }
-void gpgpu_sim_wrapper::set_Per_tcache_power(const std::vector<float> &active_sm,
-                                            double hits,
-                                            double misses) {
-  unsigned active_cnt = 0;
-  for (unsigned i = 0; i < num_cores; i++) {
-    if (active_sm[i] > 0)
-      active_cnt++;
-  }
-  if (active_cnt == 0) {
-    for (unsigned i = 0; i < num_cores; i++) {
-      p->sys.core[i].tcache.read_accesses = 0;
-      p->sys.core[i].tcache.read_misses = 0;
-      sample_Per_perf_counters[i][TC_H] = 0;
-      sample_Per_perf_counters[i][TC_M] = 0;
-    }
-    return;
-  }
-  double Per_hits   = hits   / active_cnt;
-  double Per_misses = misses / active_cnt;
+void gpgpu_sim_wrapper::set_Per_tcache_power(const std::vector<double> &hits, const std::vector<double> &misses) {
+  for (unsigned i = 0; i < num_cores; ++i) {
 
-  for (unsigned i = 0; i < num_cores; i++) {
-    if(active_sm[i]) {
-      p->sys.core[i].tcache.read_accesses =
-          Per_hits * p->sys.scaling_coefficients[TC_H] +
-          Per_misses * p->sys.scaling_coefficients[TC_M];
-      p->sys.core[i].tcache.read_misses =
-          Per_misses * p->sys.scaling_coefficients[TC_M];
-      sample_Per_perf_counters[i][TC_H] = Per_hits;
-      sample_Per_perf_counters[i][TC_M] = Per_misses;
-    } else {
-      p->sys.core[i].tcache.read_accesses = 0;
-      p->sys.core[i].tcache.read_misses = 0;
-      sample_Per_perf_counters[i][TC_H] = 0;
-      sample_Per_perf_counters[i][TC_M] = 0;
-    }
+  p->sys.core[i].tcache.read_accesses =
+      hits[i] * p->sys.scaling_coefficients[TC_H] +
+      misses[i] * p->sys.scaling_coefficients[TC_M];
+  p->sys.core[i].tcache.read_misses =
+      misses[i] * p->sys.scaling_coefficients[TC_M];
+  sample_Per_perf_counters[i][TC_H] = hits[i];
+  sample_Per_perf_counters[i][TC_M] = misses[i];
+  // TODO: coalescing logic is counted as part of the caches power (this is not
+  // valid for no-caches architectures)
   }
 }
 
@@ -525,61 +478,25 @@ void gpgpu_sim_wrapper::set_l1cache_power(double read_hits, double read_misses,
   // valid for no-caches architectures)
 }
 // Lyhong_TODO: L1 cache is not distributed to each core or precisely allocated to each core. Is precision required?
-void gpgpu_sim_wrapper::set_Per_l1cache_power(
-    const std::vector<float> &active_sm,
-    double read_hits,
-    double read_misses,
-    double write_hits,
-    double write_misses) {
-  unsigned active_cnt = 0;
-  for (unsigned i = 0; i < num_cores; i++) {
-    if (active_sm[i] > 0)
-      active_cnt++;
-  }
-  if (active_cnt == 0) {
-    for (unsigned i = 0; i < num_cores; i++) {
-      p->sys.core[i].dcache.read_accesses = 0;
-      p->sys.core[i].dcache.read_misses = 0;
-      p->sys.core[i].dcache.write_accesses = 0;
-      p->sys.core[i].dcache.write_misses = 0;
+void gpgpu_sim_wrapper::set_Per_l1cache_power(const std::vector<double> &read_hits, const std::vector<double> &read_misses, const std::vector<double> &write_hits, const std::vector<double> &write_misses) {
+  for (unsigned i = 0; i < num_cores; ++i) {
 
-      sample_Per_perf_counters[i][DC_RH] = 0;
-      sample_Per_perf_counters[i][DC_RM] = 0;
-      sample_Per_perf_counters[i][DC_WH] = 0;
-      sample_Per_perf_counters[i][DC_WM] = 0;
-    }
-    return;
-  }
-  double Per_read_hits   = read_hits   / active_cnt;
-  double Per_read_misses = read_misses / active_cnt;
-  double Per_write_hits  = write_hits  / active_cnt;
-  double Per_write_misses= write_misses/ active_cnt;
-  for (unsigned i = 0; i < num_cores; i++) {
-    if(active_sm[i]) {
-      p->sys.core[i].dcache.read_accesses =
-          Per_read_hits * p->sys.scaling_coefficients[DC_RH] +
-          Per_read_misses * p->sys.scaling_coefficients[DC_RM];
-      p->sys.core[i].dcache.read_misses =
-          Per_read_misses * p->sys.scaling_coefficients[DC_RM];
-      p->sys.core[i].dcache.write_accesses =
-          Per_write_hits * p->sys.scaling_coefficients[DC_WH] +
-          Per_write_misses * p->sys.scaling_coefficients[DC_WM];
-      p->sys.core[i].dcache.write_misses =
-          Per_write_misses * p->sys.scaling_coefficients[DC_WM];
-      sample_Per_perf_counters[i][DC_RH] = Per_read_hits;
-      sample_Per_perf_counters[i][DC_RM] = Per_read_misses;
-      sample_Per_perf_counters[i][DC_WH] = Per_write_hits;
-      sample_Per_perf_counters[i][DC_WM] = Per_write_misses;
-    } else {
-      p->sys.core[i].dcache.read_accesses = 0;
-      p->sys.core[i].dcache.read_misses = 0;
-      p->sys.core[i].dcache.write_accesses = 0;
-      p->sys.core[i].dcache.write_misses = 0;
-      sample_Per_perf_counters[i][DC_RH] = 0;
-      sample_Per_perf_counters[i][DC_RM] = 0;
-      sample_Per_perf_counters[i][DC_WH] = 0;
-      sample_Per_perf_counters[i][DC_WM] = 0;
-    }
+  p->sys.core[i].dcache.read_accesses =
+      read_hits[i] * p->sys.scaling_coefficients[DC_RH] +
+      read_misses[i] * p->sys.scaling_coefficients[DC_RM];
+  p->sys.core[i].dcache.read_misses =
+      read_misses[i] * p->sys.scaling_coefficients[DC_RM];
+  p->sys.core[i].dcache.write_accesses =
+      write_hits[i] * p->sys.scaling_coefficients[DC_WH] +
+      write_misses[i] * p->sys.scaling_coefficients[DC_WM];
+  p->sys.core[i].dcache.write_misses =
+      write_misses[i] * p->sys.scaling_coefficients[DC_WM];
+  sample_Per_perf_counters[i][DC_RH] = read_hits[i];
+  sample_Per_perf_counters[i][DC_RM] = read_misses[i];
+  sample_Per_perf_counters[i][DC_WH] = write_hits[i];
+  sample_Per_perf_counters[i][DC_WM] = write_misses[i];
+  // TODO: coalescing logic is counted as part of the caches power (this is not
+  // valid for no-caches architectures)
   }
 }
 
@@ -616,11 +533,10 @@ void gpgpu_sim_wrapper::set_idle_core_power(double num_idle_core) {
   num_idle_cores = num_idle_core;
 }
 void gpgpu_sim_wrapper::set_Per_idle_core_power(const std::vector<float> &Per_active_core) {
-  int temp_idle = 0;
-  const float eps = 1e-6f;
   for(unsigned i = 0; i < num_cores; i++) {
-    temp_idle = (Per_active_core[i] <= eps) ? 1 : 0;
-    sample_Per_cmp_pwr[i][IDLE_COREP] = temp_idle * p->sys.idle_core_power;
+    p->sys.core[i].idle_cycles = (1.0 - Per_active_core[i]) * gpu_stat_sample_freq;
+    sample_Per_cmp_pwr[i][IDLE_COREP] =
+        (1.0 - Per_active_core[i]) * p->sys.idle_core_power;
   }
 }
 
@@ -635,6 +551,24 @@ void gpgpu_sim_wrapper::set_Per_duty_cycle_power(const std::vector<double> &Per_
         Per_duty_cycle[i] * p->sys.scaling_coefficients[PIPE_A];
     sample_Per_perf_counters[i][PIPE_A] = Per_duty_cycle[i];
   }
+}
+
+void gpgpu_sim_wrapper::set_mem_ctrl_cache_activity(
+    double read_hits, double read_misses, double write_hits, double write_misses,
+    double const_accesses, double texture_hits, double texture_misses) {
+  // Use the original order of operations and calibration coefficients.
+  // Summing already scaled per-SM structures can include XML placeholder stats.
+  auto *frontend = proc->mc->frontend;
+  double dc_reads = read_hits * p->sys.scaling_coefficients[DC_RH] +
+                    read_misses * p->sys.scaling_coefficients[DC_RM];
+  double cc_reads = const_accesses * p->sys.scaling_coefficients[CC_H];
+  double tc_reads = texture_hits * p->sys.scaling_coefficients[TC_H] +
+                    texture_misses * p->sys.scaling_coefficients[TC_M];
+  frontend->gpu_cache_reads = dc_reads + cc_reads + tc_reads;
+  frontend->gpu_cache_writes = write_hits * p->sys.scaling_coefficients[DC_WH] +
+      write_misses * p->sys.scaling_coefficients[DC_WM] +
+      p->sys.core[0].ccache.write_accesses + p->sys.core[0].tcache.write_accesses;
+  frontend->has_gpu_cache_activity = true;
 }
 
 void gpgpu_sim_wrapper::set_mem_ctrl_power(double reads, double writes,
@@ -674,6 +608,7 @@ void gpgpu_sim_wrapper::set_Per_exec_unit_power(const std::vector<double> &Per_f
   for (unsigned i = 0; i < num_cores; i++) {
     p->sys.core[i].fpu_accesses = Per_fpu_accesses[i];
     p->sys.core[i].ialu_accesses = Per_ialu_accesses[i];
+    sample_Per_perf_counters[i][INT_ACC] = Per_ialu_accesses[i];
     p->sys.core[i].mul_accesses = Per_sfu_accesses[i];
     tot_fpu_accesses_PerCore[i] = Per_fpu_accesses[i];
     tot_sfu_accesses_PerCore[i] = Per_sfu_accesses[i];
@@ -722,6 +657,7 @@ void gpgpu_sim_wrapper::set_Per_int_accesses(const std::vector<double> &Per_imul
                                              const std::vector<double> &Per_idiv_accesses,
                                              const std::vector<double> &Per_imul_accesses) {
   for (unsigned i = 0; i < num_cores; i++) {
+    sample_Per_perf_counters[i][INT_ACC] = p->sys.core[i].ialu_accesses;
     sample_Per_perf_counters[i][INT_MUL24_ACC] = Per_imul24_accesses[i];
     sample_Per_perf_counters[i][INT_MUL32_ACC] = Per_imul32_accesses[i];
     sample_Per_perf_counters[i][INT_MUL_ACC] = Per_imul_accesses[i];
@@ -832,8 +768,7 @@ void gpgpu_sim_wrapper::power_metrics_calculations() {
   kernel_sample_count++;
 
   // Current sample power
-  double sample_power = proc->rt_power.readOp.dynamic + sample_cmp_pwr[CONSTP] +
-                        sample_cmp_pwr[STATICP];
+  double sample_power = proc_power;
   // double sample_power;
   // for(unsigned i=0; i<num_pwr_cmps; i++){
   //   sample_power+=sample_cmp_pwr[i]; //fix for dvfs
@@ -1414,6 +1349,14 @@ void gpgpu_sim_wrapper::update_components_power() {
     }
     lyhong_file.flush();
   } else {  // Per SM power
+    for (unsigned counter = 0; counter < num_perf_counters; ++counter) {
+      if (counter == IDLE_CORE_N || counter == L2_RH || counter == L2_RM ||
+          counter == L2_WH || counter == L2_WM || counter == MEM_RD ||
+          counter == MEM_WR || counter == MEM_PRE || counter == NOC_A) continue;
+      sample_perf_counters[counter] = 0;
+      for (unsigned sm = 0; sm < num_cores; ++sm)
+        sample_perf_counters[counter] += sample_Per_perf_counters[sm][counter];
+    }
     update_coefficients();
     for (unsigned i = 0; i < num_cores; i++) {
       proc_power = proc->rt_power.readOp.dynamic;
@@ -1456,44 +1399,44 @@ void gpgpu_sim_wrapper::update_components_power() {
           (proc->cores[i]->exu->exeu->rt_power.readOp.dynamic /
           (proc->cores[i]->executionTime)) *
           (proc->cores[i]->exu->rf_fu_clockRate / proc->cores[i]->exu->clockRate);
-      if (tot_fpu_accesses != 0) {
+      if (tot_fpu_accesses_PerCore[i] != 0) {
         sample_Per_cmp_pwr[i][FPUP] =
-          sample_fp_pwr * sample_Per_perf_counters[i][FP_ACC] / tot_fpu_accesses;
+          sample_fp_pwr * sample_Per_perf_counters[i][FP_ACC] / tot_fpu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][DPUP] =
-          sample_fp_pwr * sample_Per_perf_counters[i][DP_ACC] / tot_fpu_accesses;
+          sample_fp_pwr * sample_Per_perf_counters[i][DP_ACC] / tot_fpu_accesses_PerCore[i];
       } else {
         sample_Per_cmp_pwr[i][FPUP] = 0;
         sample_Per_cmp_pwr[i][DPUP] = 0;
       }
-      if (tot_sfu_accesses != 0) {
+      if (tot_sfu_accesses_PerCore[i] != 0) {
         sample_Per_cmp_pwr[i][INT_MUL24P] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL24_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL24_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][INT_MUL32P] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL32_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL32_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][INT_DIVP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][INT_DIV_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][INT_DIV_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_MULP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_MUL_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_MUL_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_DIVP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_DIV_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_DIV_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_SQRTP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_SQRT_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_SQRT_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_LGP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_LG_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_LG_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_SINP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_SIN_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_SIN_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][FP_EXP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][FP_EXP_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][FP_EXP_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][DP_MULP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][DP_MUL_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][DP_MUL_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][DP_DIVP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][DP_DIV_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][DP_DIV_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][TENSORP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][TENSOR_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][TENSOR_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][TEXP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][TEX_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][TEX_ACC] / tot_sfu_accesses_PerCore[i];
         sample_Per_cmp_pwr[i][INT_MULP] =
-          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL_ACC] / tot_sfu_accesses;
+          sample_sfu_pwr * sample_Per_perf_counters[i][INT_MUL_ACC] / tot_sfu_accesses_PerCore[i];
       } else {
         sample_Per_cmp_pwr[i][INT_MUL24P] = 0;
         sample_Per_cmp_pwr[i][INT_MUL32P] = 0;
@@ -1551,7 +1494,24 @@ void gpgpu_sim_wrapper::update_components_power() {
       }
     }
 
-    proc_power += sample_cmp_pwr[CONSTP] + sample_cmp_pwr[STATICP];
+    // Local components and the aggregate report must use the same voltage.
+    for (unsigned component = 0; component < num_pwr_cmps; ++component) {
+      if (component == L2CP || component == MCP || component == NOCP ||
+          component == DRAMP || component == CONSTP || component == STATICP) continue;
+      sample_cmp_pwr[component] = 0;
+      for (unsigned sm = 0; sm < num_cores; ++sm) {
+        if (g_dvfs_enabled) {
+          double ratio = modeled_chip_voltage / p->sys.modeled_chip_voltage_ref;
+          sample_Per_cmp_pwr[sm][component] *=
+              component == IDLE_COREP ? ratio : ratio * ratio;
+        }
+        sample_cmp_pwr[component] += sample_Per_cmp_pwr[sm][component];
+      }
+    }
+    proc_power = 0;
+    for (unsigned component = 0; component < num_pwr_cmps; ++component)
+      proc_power += sample_cmp_pwr[component];
+
     // if (!g_dvfs_enabled) {  // sanity check will fail when voltage scaling is
     //                         // applied, fix later
     //   double sum_pwr_cmp = 0;
@@ -1610,7 +1570,7 @@ void gpgpu_sim_wrapper::update_components_power() {
       sm_header_dumped = true;
     }
     double Total_Power_SM = 0.0;
-    lyhong_file << std::fixed << std::setprecision(3);
+    lyhong_file << std::fixed << std::setprecision(12);
     std::vector<double> sm_comp_sum(NUM_COMPONENTS_MODELLED, 0.0);
     for (unsigned i = 0; i < num_cores; i++) {
       // SM-resident blocks. L2, memory controller, NoC, DRAM/HBM2, constant
@@ -1655,6 +1615,7 @@ void gpgpu_sim_wrapper::update_components_power() {
       sm_comp_sum[FPUP] += sample_Per_cmp_pwr[i][FPUP];
       sm_comp_sum[DPUP] += sample_Per_cmp_pwr[i][DPUP];
       sm_comp_sum[INT_MULP] += sample_Per_cmp_pwr[i][INT_MULP];
+      sm_comp_sum[IDLE_COREP] += sample_Per_cmp_pwr[i][IDLE_COREP];
       sm_comp_sum[PIPEP] += sample_Per_cmp_pwr[i][PIPEP];
       sm_comp_sum[SCHEDP] += sample_Per_cmp_pwr[i][SCHEDP];
       sm_comp_sum[TEXP] += sample_Per_cmp_pwr[i][TEXP];
@@ -1770,6 +1731,28 @@ void gpgpu_sim_wrapper::update_components_power() {
       lyhong_SM_file.flush();
     }
   }
+
+  static std::ofstream components("power_components.csv");
+  static bool header = false;
+  if (!header) {
+    components << "sample";
+    for (unsigned c = 0; c < num_pwr_cmps; ++c) {
+      std::string label(pwr_cmp_label[c]);
+      if (!label.empty() && label.back() == ',') label.pop_back();
+      components << "," << label;
+    }
+    components << ",TOTAL\n";
+    header = true;
+  }
+  components << std::setprecision(17) << total_sample_count;
+  double component_total = 0;
+  for (unsigned c = 0; c < num_pwr_cmps; ++c) {
+    components << "," << sample_cmp_pwr[c];
+    component_total += sample_cmp_pwr[c];
+  }
+  proc_power = component_total;
+  components << "," << component_total << "\n";
+  components.flush();
 }
 
 void gpgpu_sim_wrapper::compute() { proc->compute(); }
@@ -1895,9 +1878,9 @@ void gpgpu_sim_wrapper::detect_print_steady_state(int position,
       if (samples.size() == 0) {
         // First sample
         sample_start = total_sample_count;
-        sample_val = proc->rt_power.readOp.dynamic;
+        sample_val = (Lyhong_Percore_sim ? proc_power : proc->rt_power.readOp.dynamic);
         init_inst_val = init_val;
-        samples.push_back(proc->rt_power.readOp.dynamic);
+        samples.push_back((Lyhong_Percore_sim ? proc_power : proc->rt_power.readOp.dynamic));
         assert(samples_counter.size() == 0);
         assert(pwr_counter.size() == 0);
 
@@ -1914,10 +1897,10 @@ void gpgpu_sim_wrapper::detect_print_steady_state(int position,
         // Get current average
         double temp_avg = sample_val / (double)samples.size();
 
-        if (abs(proc->rt_power.readOp.dynamic - temp_avg) <
+        if (abs((Lyhong_Percore_sim ? proc_power : proc->rt_power.readOp.dynamic) - temp_avg) <
             gpu_steady_power_deviation) {  // Value is within threshold
-          sample_val += proc->rt_power.readOp.dynamic;
-          samples.push_back(proc->rt_power.readOp.dynamic);
+          sample_val += (Lyhong_Percore_sim ? proc_power : proc->rt_power.readOp.dynamic);
+          samples.push_back((Lyhong_Percore_sim ? proc_power : proc->rt_power.readOp.dynamic));
           for (unsigned i = 0; i < (num_perf_counters); ++i) {
             samples_counter.at(i) += sample_perf_counters[i];
           }

@@ -122,29 +122,32 @@ class gpgpu_sim_wrapper {
                           double busy_cycles, const std::vector<double> &Per_tot_inst,
                           const std::vector<double> &Per_int_inst,
                           const std::vector<double> &Per_fp_inst,
-                          double Per_load_inst,
-                          double Per_store_inst,
+                          const std::vector<double> &Per_load_inst,
+                          const std::vector<double> &Per_store_inst,
                           const std::vector<double> &Per_committed_inst);
   void set_regfile_power(double reads, double writes, double ops);
   void set_Per_regfile_power(const std::vector<double> &Per_reads,const std::vector<double> &Per_writes,const std::vector<double> &Per_ops);
   void set_icache_power(double accesses, double misses);
-  void set_Per_icache_power(const std::vector<float> &active_sm, double Per_hits,double Per_misses);
+  void set_Per_icache_power(const std::vector<double> &hits, const std::vector<double> &misses);
   void set_ccache_power(double accesses, double misses);
   void set_Per_ccache_power(const std::vector<double> &Per_hits,const std::vector<double> &Per_misses);
   void set_tcache_power(double accesses, double misses);
-  void set_Per_tcache_power(const std::vector<float> &active_sm, double Per_hits,double Per_misses);
+  void set_Per_tcache_power(const std::vector<double> &hits, const std::vector<double> &misses);
   void set_shrd_mem_power(double accesses);
   void set_Per_shrd_mem_power(const std::vector<double> &Per_accesses);
   void set_l1cache_power(double read_accesses, double read_misses,
                          double write_accesses, double write_misses);
-  void set_Per_l1cache_power(const std::vector<float> &active_sm, double read_hits, double read_misses,
-                            double write_hits, double write_misses);
+  void set_Per_l1cache_power(const std::vector<double> &read_hits, const std::vector<double> &read_misses, const std::vector<double> &write_hits, const std::vector<double> &write_misses);
   void set_l2cache_power(double read_accesses, double read_misses,
                          double write_accesses, double write_misses);
   void set_num_cores(double num_core);
   void set_idle_core_power(double num_idle_core);
   void set_duty_cycle_power(double duty_cycle);
   void set_Per_duty_cycle_power(const std::vector<double> &Per_duty_cycle);
+  void set_mem_ctrl_cache_activity(double read_hits, double read_misses,
+                                   double write_hits, double write_misses,
+                                   double const_accesses, double texture_hits,
+                                   double texture_misses);
   void set_mem_ctrl_power(double reads, double writes, double dram_precharge);
   void set_exec_unit_power(double fpu_accesses, double ialu_accesses,
                            double sfu_accesses);

@@ -2206,6 +2206,9 @@ void gpgpu_sim::cycle() {
             m_power_stats->pwr_mem_stat->n_mem_to_simt[CURRENT_STAT_IDX][i]);
         m_cluster[i]->get_cache_stats(
             m_power_stats->pwr_mem_stat->core_cache_stats[CURRENT_STAT_IDX]);
+        m_cluster[i]->collect_per_sm_power_stats(
+            m_power_stats->pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX],
+            m_power_stats->per_sm_active_cycles);
       }
       m_cluster[i]->get_current_occupancy(
           gpu_occupancy.aggregate_warp_slot_filled,
@@ -2463,6 +2466,9 @@ void sst_gpgpu_sim::SST_cycle() {
         m_power_stats->pwr_mem_stat->n_mem_to_simt[CURRENT_STAT_IDX][i]);
     m_cluster[i]->get_cache_stats(
         m_power_stats->pwr_mem_stat->core_cache_stats[CURRENT_STAT_IDX]);
+    m_cluster[i]->collect_per_sm_power_stats(
+        m_power_stats->pwr_mem_stat->per_core_cache_stats[CURRENT_STAT_IDX],
+        m_power_stats->per_sm_active_cycles);
   }
   float temp = 0;
   for (unsigned i = 0; i < m_shader_config->num_shader(); i++) {

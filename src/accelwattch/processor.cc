@@ -70,7 +70,7 @@ Processor::Processor(ParseXML *XML_interface)
   idle_core_power = 0;
   set_proc_param();
   if (procdynp.homoCore)
-    numCore = procdynp.numCore == 0 ? 0 : procdynp.numCore;
+    numCore = Lyhong_Percore_sim ? procdynp.numCore : (procdynp.numCore == 0 ? 0 : 1);
   else
     numCore = procdynp.numCore;
 
@@ -116,23 +116,30 @@ Processor::Processor(ParseXML *XML_interface)
     cores[i]->computeEnergy(false);
     if (procdynp.homoCore) {
       core.area.set_area(core.area.get_area() +
-                         cores[i]->area.get_area() * procdynp.numCore);
-      set_pppm(pppm_t, cores[i]->clockRate * procdynp.numCore, procdynp.numCore,
-               procdynp.numCore, procdynp.numCore);
+                         cores[i]->area.get_area() * (Lyhong_Percore_sim ? 1 : procdynp.numCore));
+      set_pppm(pppm_t, cores[i]->clockRate * (Lyhong_Percore_sim ? 1 : procdynp.numCore), (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore), (Lyhong_Percore_sim ? 1 : procdynp.numCore));
       // set the exClockRate
       exClockRate = cores[0]->clockRate;  // TODO; get from XML file
       // cout<<"****EX clock rate:"<<exClockRate<<endl;
       core.power = core.power + cores[i]->power * pppm_t;
-      set_pppm(pppm_t, 1 / cores[i]->executionTime, procdynp.numCore,
-               procdynp.numCore, procdynp.numCore);
+      set_pppm(pppm_t, 1 / cores[i]->executionTime, (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore), (Lyhong_Percore_sim ? 1 : procdynp.numCore));
       core.rt_power = core.rt_power + cores[i]->rt_power * pppm_t;
       area.set_area(
           area.get_area() +
-          core.area.get_area());  // placement and routing overhead is
+          cores[i]->area.get_area() * (Lyhong_Percore_sim ? 1 : procdynp.numCore));  // placement and routing overhead is
                                   // 10%, core scales worse than cache
                                   // 40% is accumulated from 90 to 22nm
-      power = power + core.power;
-      rt_power = rt_power + core.rt_power;
+      set_pppm(pppm_t, cores[i]->clockRate * (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore));
+      power = power + cores[i]->power * pppm_t;
+      set_pppm(pppm_t, 1 / cores[i]->executionTime, (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore));
+      rt_power = rt_power + cores[i]->rt_power * pppm_t;
     } else {
       core.area.set_area(core.area.get_area() + cores[i]->area.get_area());
       area.set_area(
@@ -482,6 +489,7 @@ static void copy_core_runtime_stats(ParseXML *XML, int src, int dst) {
   // 只拷贝“运行时统计量”
   XML->sys.core[dst].gpgpu_clock_gated_lanes = XML->sys.core[src].gpgpu_clock_gated_lanes;
   XML->sys.core[dst].total_cycles            = XML->sys.core[src].total_cycles;
+  XML->sys.core[dst].idle_cycles            = XML->sys.core[src].idle_cycles;
   XML->sys.core[dst].busy_cycles             = XML->sys.core[src].busy_cycles;
 
   XML->sys.core[dst].total_instructions      = XML->sys.core[src].total_instructions;
@@ -526,6 +534,9 @@ static void copy_core_runtime_stats(ParseXML *XML, int src, int dst) {
   // sharedmemory runtime counters
   XML->sys.core[dst].sharedmemory.read_accesses  = XML->sys.core[src].sharedmemory.read_accesses;
 
+  XML->sys.core[dst].sp_average_active_lanes = XML->sys.core[src].sp_average_active_lanes;
+  XML->sys.core[dst].sfu_average_active_lanes = XML->sys.core[src].sfu_average_active_lanes;
+
   // pipeline duty cycle
   XML->sys.core[dst].pipeline_duty_cycle      = XML->sys.core[src].pipeline_duty_cycle;
 }
@@ -539,19 +550,22 @@ void Processor::compute() {
 
   core.rt_power.reset();
   system_core backup_core0 = XML->sys.core[0];
+  double backup_idle_cores = XML->sys.num_idle_cores;
   for (i = 0; i < numCore; i++) {
     if(Lyhong_Percore_sim)
       copy_core_runtime_stats(XML, i, 0);
     cores[i]->executionTime =
         XML->sys.total_cycles / (XML->sys.core[0].clock_rate * 1e6);
     cores[i]->rt_power.reset();
+    if (Lyhong_Percore_sim)
+      XML->sys.num_idle_cores = XML->sys.core[0].idle_cycles / XML->sys.total_cycles;
     cores[i]->compute();
     // cores[i]->computeEnergy(false);
     if (procdynp.homoCore) {
-      set_pppm(pppm_t, 1 / cores[i]->executionTime, procdynp.numCore,
-               procdynp.numCore, procdynp.numCore);
+      set_pppm(pppm_t, 1 / cores[i]->executionTime, (Lyhong_Percore_sim ? 1 : procdynp.numCore),
+               (Lyhong_Percore_sim ? 1 : procdynp.numCore), (Lyhong_Percore_sim ? 1 : procdynp.numCore));
       core.rt_power = core.rt_power + cores[i]->rt_power * pppm_t;
-      rt_power = rt_power + core.rt_power;
+      rt_power = rt_power + cores[i]->rt_power * pppm_t;
     } else {
       set_pppm(pppm_t, 1 / cores[i]->executionTime, 1, 1, 1);
       core.rt_power = core.rt_power + cores[i]->rt_power * pppm_t;
@@ -559,6 +573,7 @@ void Processor::compute() {
     }
     if(Lyhong_Percore_sim)
       XML->sys.core[0] = backup_core0;
+    XML->sys.num_idle_cores = backup_idle_cores;
   }
 
   if (!XML->sys.Private_L2) {

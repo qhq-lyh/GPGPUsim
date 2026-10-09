@@ -4866,6 +4866,16 @@ void simt_core_cluster::get_icnt_stats(long &n_simt_to_mem,
   n_mem_to_simt = mem_to_simt;
 }
 
+void simt_core_cluster::collect_per_sm_power_stats(
+    std::vector<cache_stats> &stats, std::vector<float> &active_cycles) const {
+  for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
+    unsigned sm = m_config->cid_to_sid(i, m_cluster_id);
+    stats[sm].clear();
+    m_core[i]->get_cache_stats(stats[sm]);
+    active_cycles[sm] += m_core[i]->isactive() ? 1.0f : 0.0f;
+  }
+}
+
 void simt_core_cluster::get_cache_stats(cache_stats &cs) const {
   for (unsigned i = 0; i < m_config->n_simt_cores_per_cluster; ++i) {
     m_core[i]->get_cache_stats(cs);
