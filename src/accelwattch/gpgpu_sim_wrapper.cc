@@ -30,6 +30,7 @@
 
 #include "gpgpu_sim_wrapper.h"
 #include <sys/stat.h>
+#include <sstream>
 #define SP_BASE_POWER 0
 #define SFU_BASE_POWER 0
 
@@ -1753,6 +1754,60 @@ void gpgpu_sim_wrapper::update_components_power() {
   proc_power = component_total;
   components << "," << component_total << "\n";
   components.flush();
+
+  // Optional diagnostic only: preserve model inputs and local component targets
+  // without changing counters, coefficients, or the computed power.
+  static const bool activity_enabled = [] {
+    const char *flag = std::getenv("ACCELWATTCH_SM_ACTIVITY");
+    return flag && std::string(flag) == "1";
+  }();
+  if (activity_enabled && Lyhong_Percore_sim) {
+    struct ActivityFile {
+      gzFile file;
+      ActivityFile() : file(gzopen("sm_activity.csv.gz", "wb1")) {
+        if (!file) { perror("sm_activity.csv.gz"); std::abort(); }
+        gzbuffer(file, 1 << 20);
+      }
+      ~ActivityFile() { gzclose(file); }
+    };
+    static ActivityFile activity;
+    static bool activity_header = false;
+    std::ostringstream rows;
+    rows << std::setprecision(17);
+    if (!activity_header) {
+      rows << "sample,sm_id,frequency_hz,window_cycles,idle_fraction";
+      for (unsigned k = 0; k < num_perf_counters; ++k) {
+        std::string label(perf_count_label[k]);
+        if (!label.empty() && label.back() == ',') label.pop_back();
+        rows << ",counter_" << label;
+      }
+      for (unsigned c = 0; c < num_pwr_cmps; ++c) {
+        std::string label(pwr_cmp_label[c]);
+        if (!label.empty() && label.back() == ',') label.pop_back();
+        rows << ",power_" << label;
+      }
+      rows << ",sm_power_w\n";
+      activity_header = true;
+    }
+    for (unsigned sm = 0; sm < num_cores; ++sm) {
+      rows << total_sample_count << "," << sm << "," << p->sys.target_core_clockrate * 1e6
+           << "," << gpu_stat_sample_freq << ","
+           << p->sys.core[sm].idle_cycles / gpu_stat_sample_freq;
+      for (unsigned k = 0; k < num_perf_counters; ++k)
+        rows << "," << sample_Per_perf_counters[sm][k];
+      double local_total = 0;
+      for (unsigned c = 0; c < num_pwr_cmps; ++c) {
+        rows << "," << sample_Per_cmp_pwr[sm][c];
+        local_total += sample_Per_cmp_pwr[sm][c];
+      }
+      rows << "," << local_total << "\n";
+    }
+    const std::string data = rows.str();
+    if (gzwrite(activity.file, data.data(), data.size()) != static_cast<int>(data.size())) {
+      fprintf(stderr, "Cannot write sm_activity.csv.gz\n");
+      std::abort();
+    }
+  }
 }
 
 void gpgpu_sim_wrapper::compute() { proc->compute(); }
