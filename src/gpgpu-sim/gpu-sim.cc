@@ -817,6 +817,8 @@ void increment_x_then_y_then_z(dim3 &i, const dim3 &bound) {
   }
 }
 
+#include "sm_policy.h"
+
 void gpgpu_sim::launch(kernel_info_t *kinfo) {
   unsigned kernelID = kinfo->get_uid();
   unsigned long long streamID = kinfo->get_streamID();
@@ -857,6 +859,11 @@ void gpgpu_sim::launch(kernel_info_t *kinfo) {
     }
   }
   assert(n < m_running_kernels.size());
+  if (current_sm_policy().read_end &&
+      (m_shader_config->n_simt_cores_per_cluster != 1 ||
+       !m_shader_config->gpgpu_concurrent_kernel_sm)) abort();
+  current_sm_policy().change('+', kinfo, gpu_tot_sim_cycle + gpu_sim_cycle,
+                             gpu_tot_sim_insn + gpu_sim_insn, m_shader_config->n_simt_clusters);
 }
 
 bool gpgpu_sim::can_start_kernel() {
@@ -1041,6 +1048,8 @@ unsigned gpgpu_sim::finished_kernel() {
 }
 
 void gpgpu_sim::set_kernel_done(kernel_info_t *kernel) {
+  current_sm_policy().change('-', kernel, gpu_tot_sim_cycle + gpu_sim_cycle,
+                             gpu_tot_sim_insn + gpu_sim_insn, m_shader_config->n_simt_clusters);
   unsigned uid = kernel->get_uid();
   last_uid = uid;
   unsigned long long streamID = kernel->get_streamID();
@@ -2083,6 +2092,49 @@ int gpgpu_sim::next_clock_domain(void) {
 }
 
 void gpgpu_sim::issue_block2core() {
+  sm_policy &policy = current_sm_policy();
+  if (policy.read_end) {
+    if (!get_more_cta_left()) return;
+    const unsigned n = m_shader_config->n_simt_clusters;
+    const unsigned first = (m_last_cluster_issue + 1) % n;
+    std::fill(policy.used.begin(), policy.used.end(), 0);
+    auto issue = [&](unsigned sid, kernel_info_t *k) {
+      if (!kernel_more_cta_left(k) || k->m_kernel_TB_latency) return false;
+      shader_core_ctx *core = m_cluster[sid]->policy_core();
+      if (!core->can_issue_1block(*k)) return false;
+      record_kernel_start(k);
+      if (core->get_kernel() != k) core->set_kernel(k);
+      k->allocated_ctas++;
+      core->issue_block2core(*k);
+      ++m_total_cta_launched;
+      m_last_cluster_issue = sid;
+      policy.used[sid] = 1;
+      fprintf(policy.audit, "%llu %llu + %u %u\n", gpu_tot_sim_cycle + gpu_sim_cycle,
+              gpu_tot_sim_insn + gpu_sim_insn, k->get_uid(), sid);
+      return true;
+    };
+    // Algorithm 3. Respect the native issue width of one CTA/SM/cycle.
+    // Do not pre-queue CTAs across a mask change. Existing CTAs remain resident.
+    for (unsigned i = 0; i < n; ++i) {
+      unsigned sid = (first + i) % n;
+      issue(sid, policy.owners[sid]);
+    }
+    static const bool fixed_mask = getenv("ACCEL_SM_FIXED") != NULL;
+    if (fixed_mask || !get_more_cta_left()) return;
+    for (unsigned i = 0; i < n; ++i) {
+      unsigned sid = (first + i) % n;
+      kernel_info_t *owner = policy.owners[sid];
+      if (policy.used[sid] || !owner || !owner->no_more_ctas_to_run()) continue;
+      for (unsigned j = 0; j < policy.active.size(); ++j) {
+        unsigned idx = (policy.cursor + j) % policy.active.size();
+        if (issue(sid, policy.active[idx])) {
+          policy.cursor = idx + 1;
+          break;
+        }
+      }
+    }
+    return;
+  }
   unsigned last_issued = m_last_cluster_issue;
   for (unsigned i = 0; i < m_shader_config->n_simt_clusters; i++) {
     unsigned idx = (i + last_issued + 1) % m_shader_config->n_simt_clusters;

@@ -2983,11 +2983,17 @@ void ldst_unit::cycle() {
   }
 }
 
+#include "sm_policy.h"
+
 void shader_core_ctx::register_cta_thread_exit(unsigned cta_num,
                                                kernel_info_t *kernel) {
   assert(m_cta_status[cta_num] > 0);
   m_cta_status[cta_num]--;
   if (!m_cta_status[cta_num]) {
+    if (current_sm_policy().audit)
+      fprintf(current_sm_policy().audit, "%llu %llu - %u %u\n",
+              m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle,
+              m_gpu->gpu_tot_sim_insn + m_gpu->gpu_sim_insn, kernel->get_uid(), m_sid);
     // Increment the completed CTAs
     m_stats->ctas_completed++;
     m_gpu->inc_completed_cta();
@@ -3009,7 +3015,7 @@ void shader_core_ctx::register_cta_thread_exit(unsigned cta_num,
       fflush(stdout);
 
       // Shader can only be empty when no more cta are dispatched
-      if (kernel != m_kernel) {
+      if (!current_sm_policy().read_end && kernel != m_kernel) {
         assert(m_kernel == NULL || !m_gpu->kernel_more_cta_left(m_kernel));
       }
       m_kernel = NULL;
